@@ -1,4 +1,5 @@
 import React, { lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { loader } from '@monaco-editor/react';
 import {
@@ -46,6 +47,7 @@ import {
   getPreviewBaseHref,
   prepareHtmlForSrcDoc,
 } from '../utils/editorPreview';
+import { DEMO_MAIN_FILE } from '../utils/demoWorkspace';
 import {
   EditorApiError,
   formatEditorError,
@@ -1089,6 +1091,19 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     };
     void prewarmWasm();
   }, []);
+
+  // The "Try Demo" workspace opens its article straight away, so a visitor sees
+  // the editor and the live preview side by side without having to find a file.
+  const demoAutoOpenedRef = useRef(false);
+  useEffect(() => {
+    if (demoAutoOpenedRef.current || loading || !repo || tabs.length > 0) return;
+    if (sessionStorage.getItem('standaloneDemo') !== 'true') return;
+    if (!fileTree.some((entry) => entry.path === DEMO_MAIN_FILE)) return;
+    demoAutoOpenedRef.current = true;
+    void openFileInTab(DEMO_MAIN_FILE);
+    // openFileInTab is recreated every render; the ref makes this run once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, repo, fileTree, tabs.length]);
 
   // GoLive: keep srcDocContent in sync when the user switches tabs
   useEffect(() => {
@@ -2284,7 +2299,11 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       return true;
     }
 
-    if (!options.quiet) {
+    // The "Try Demo" workspace has no server behind it, so its fake build never has
+    // output to show; the in-browser draft preview is the preview. Showing this box
+    // would only flash a black panel before the draft renders.
+    const isStandaloneDemo = sessionStorage.getItem('standaloneDemo') === 'true';
+    if (!options.quiet && !isStandaloneDemo) {
       setPreviewUrl(null);
       setCompiledOutput(`
         <div style="background: #1e1e1e; color: #4caf50; padding: 20px; font-family: monospace;">
@@ -2714,7 +2733,13 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       return;
     }
 
-    applyEditorValueChange(value);
+    // Commit this keystroke's state before the next one is handled. The editor is
+    // fed its text back through a `value` prop, and its wrapper replaces the whole
+    // document whenever that prop differs from what the editor holds. If React
+    // committed an older keystroke after the editor had moved on, the document
+    // reverted to the older text and the cursor jumped to the end of the file,
+    // most easily when a slow compile kept the page busy between keystrokes.
+    flushSync(() => applyEditorValueChange(value));
   };
 
   handleEditorChangeRef.current = handleEditorChange;

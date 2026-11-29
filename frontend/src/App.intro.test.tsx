@@ -86,3 +86,26 @@ describe('intro splash', () => {
     expect(screen.queryByText(/review carefully/i)).toBeNull();
   });
 });
+
+describe('opening the demo by its link', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    // No backend: every request fails, as it does for a visitor with no account.
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    stubMatchMedia(true);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('goes straight to the editor in demo mode, without a session or a backend', async () => {
+    renderApp('/demo');
+    expect(await screen.findByText('editor page')).toBeInTheDocument();
+    expect(sessionStorage.getItem('standaloneDemo')).toBe('true');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('still sends a visitor with no session away from the editor', async () => {
+    renderApp('/editor');
+    expect(await screen.findByText('landing page')).toBeInTheDocument();
+    expect(sessionStorage.getItem('standaloneDemo')).toBeNull();
+  });
+});

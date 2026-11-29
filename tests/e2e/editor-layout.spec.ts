@@ -129,3 +129,62 @@ test.describe('first visit', () => {
     await expect(page.getByRole('button', { name: 'Join session' })).toBeVisible();
   });
 });
+
+test.describe('the demo', () => {
+  // A stand-in Pyodide whose compile blocks the page for `spinMs`, as a heavy document would.
+  const routeSlowPyodide = (page: Page, spinMs: number) =>
+    page.route('**/pyodide.js', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/javascript',
+        body: `
+          window.loadPyodide = async () => ({
+            runPython: (code) => {
+              if (!code.includes('pretext_to_html(')) return '';
+              const end = Date.now() + ${spinMs};
+              while (Date.now() < end) { /* busy */ }
+              return '<h1>Demo preview</h1>';
+            },
+            globals: { get: () => undefined, set: () => undefined },
+          });`,
+      }),
+    );
+
+  const openDemo = async (page: Page) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('proofdesk_tour_v1', '1');
+      window.sessionStorage.setItem('proofdesk_intro_seen', '1');
+    });
+    await page.goto('/demo');
+    await expect(page.locator('[data-tab-path="main.ptx"][data-active="true"]')).toBeVisible({ timeout: 60_000 });
+  };
+
+  test('opens its article straight from /demo, with no errors and no stray build box', async ({ page }) => {
+    test.setTimeout(90_000);
+    await routeSlowPyodide(page, 0);
+    await openDemo(page);
+
+    await expect(page.frameLocator('iframe[title="Build Preview"]').getByText('Demo preview')).toBeVisible({ timeout: 30_000 });
+    // The sample is valid PreTeXt, so the editor has nothing to complain about.
+    await expect(page.getByTitle('Open Problems panel')).toHaveCount(0);
+    await expect(page.getByText('Build completed')).toHaveCount(0);
+  });
+
+  test('keeps what you type where you typed it, even while compiles are slow', async ({ page }) => {
+    test.setTimeout(180_000);
+    await routeSlowPyodide(page, 500);
+    await openDemo(page);
+    await expect(page.frameLocator('iframe[title="Build Preview"]').getByText('Demo preview')).toBeVisible({ timeout: 30_000 });
+
+    // Typing used to be undone when a keystroke's state was committed after the editor had
+    // already moved on: the document reverted and the cursor jumped to the end of the file.
+    const typed = ' Euler: <m>x^2</m>';
+    await page.locator('.monaco-editor .view-line', { hasText: 'math included.' }).first().click({ position: { x: 4, y: 8 } });
+    await page.keyboard.press('End');
+    await page.keyboard.type(typed, { delay: 25 });
+
+    // Every keystroke triggers a half-second compile, so the page needs a while to drain what was typed.
+    await expect(page.locator('.monaco-editor .view-line', { hasText: 'Euler' })).toContainText(typed.trim(), { timeout: 60_000 });
+    await expect(page.locator('.line-numbers.active-line-number').first()).toHaveText('9');
+  });
+});

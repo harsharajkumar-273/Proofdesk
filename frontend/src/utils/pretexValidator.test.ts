@@ -47,6 +47,36 @@ describe('validatePtxBuffer', () => {
     expect(issues[0].message).toMatch(/<me> cannot be nested/);
   });
 
+  describe('aligned display math', () => {
+    it('accepts <mrow> lines inside <md>', () => {
+      const xml = String.raw`<md><mrow>a \amp = b</mrow><mrow>\amp = c</mrow></md>`;
+      expect(validatePtxBuffer(xml, 'chapter.xml')).toHaveLength(0);
+    });
+
+    it('accepts <mrow> lines inside <mdn>', () => {
+      expect(validatePtxBuffer('<mdn><mrow>a = b</mrow></mdn>', 'chapter.xml')).toHaveLength(0);
+    });
+
+    it('accepts an aligned proof step inside a theorem, as authors write it', () => {
+      const xml = '<theorem><statement><p>Claim.</p></statement><proof><p>Expand:</p><md><mrow>a \\amp = b</mrow></md></proof></theorem>';
+      expect(validatePtxBuffer(xml, 'chapter.xml')).toHaveLength(0);
+    });
+
+    it('still flags <mrow> anywhere else inside math', () => {
+      const inMe = validatePtxBuffer('<me><mrow>a</mrow></me>', 'chapter.xml');
+      expect(inMe).toHaveLength(1);
+      expect(inMe[0].message).toMatch(/<mrow> cannot be nested/);
+
+      const inM = validatePtxBuffer('<p><m><mrow>a</mrow></m></p>', 'chapter.xml');
+      expect(inM).toHaveLength(1);
+    });
+
+    it('still flags an <mrow> nested in another <mrow>, and an <md> inside <m>', () => {
+      expect(validatePtxBuffer('<md><mrow><mrow>a</mrow></mrow></md>', 'chapter.xml')).toHaveLength(1);
+      expect(validatePtxBuffer('<p><m><md><mrow>a</mrow></md></m></p>', 'chapter.xml').length).toBeGreaterThan(0);
+    });
+  });
+
   it('flags <p> nested inside <p>', () => {
     const issues = validatePtxBuffer('<p><p>nested</p></p>', 'chapter.xml');
     expect(issues.length).toBeGreaterThanOrEqual(1);

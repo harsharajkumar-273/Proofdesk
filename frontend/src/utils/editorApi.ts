@@ -1,3 +1,5 @@
+import { DEMO_FILES, DEMO_MAIN_FILE, DEMO_TREE } from './demoWorkspace';
+
 export class EditorApiError extends Error {
   status: number;
   code?: string;
@@ -40,64 +42,9 @@ const generateTraceParent = (): string => {
   return `00-${traceId}-${spanId}-01`;
 };
 
-const MOCK_FILES_KEY = 'proofdesk_demo_files_v1';
-
-const DEFAULT_MOCK_FILES: Record<string, string> = {
-  'course.xml': `<course title="Interactive Linear Algebra Sandbox" subtitle="WebAssembly Compile Demo">
-  <introduction>
-    <p>Welcome to Proofdesk! This workspace runs entirely client-side in your browser using Pyodide (Python compiled to WebAssembly).</p>
-  </introduction>
-
-  <section title="Vectors &amp; Dot Products">
-    <title>Vectors &amp; Dot Products</title>
-    <p>
-      In linear algebra, a vector is represented as a column matrix. For example, a 3D vector <m>v</m> is:
-    </p>
-    <me>v = \\begin{bmatrix} x \\\\ y \\\\ z \\end{bmatrix}</me>
-    <p>
-      We can compute the dot product of two vectors <m>u</m> and <m>v</m> in <m>\\mathbb{R}^3</m> by multiplying corresponding components:
-    </p>
-    <me>u \\cdot v = u_1 v_1 + u_2 v_2 + u_3 v_3</me>
-  </section>
-
-  <section title="Orthogonality">
-    <title>Orthogonality</title>
-    <theorem name="Orthogonality Theorem">
-      <statement>
-        <p>Two non-zero vectors <m>u</m> and <m>v</m> are orthogonal if and only if their dot product is zero:</p>
-        <me>u \\cdot v = 0</me>
-      </statement>
-    </theorem>
-    <proof>
-      <p>The cosine of the angle <m>\\theta</m> between vectors <m>u</m> and <m>v</m> is given by:</p>
-      <me>\\cos(\\theta) = \\frac{u \\cdot v}{\\|u\\| \\|v\\|}</me>
-      <p>If the vectors are orthogonal, then <m>\\theta = 90^\\circ</m>, meaning <m>\\cos(\\theta) = 0</m>. This implies <m>u \\cdot v = 0</m>.</p>
-    </proof>
-  </section>
-</course>`,
-  'styles.css': `body {
-  margin: 0;
-  font-family: system-ui, -apple-system, sans-serif;
-  color: #1f2937;
-}`,
-  'interactive.js': `console.log("Proofdesk WebAssembly workspace is interactive!");`,
-  'README.md': `# 📐 Proofdesk WebAssembly Playground
-
-This is the **Standalone Offline Demo Mode** of Proofdesk. 
-The workspace is running entirely inside your web browser. 
-
-### ⚡ Key Capabilities in this Demo:
-1. **Client-Side Monaco Editor**: Full syntax validation and editing.
-2. **WebAssembly Compilation**: Proofdesk compiles PreTeXt XML structures to interactive HTML using **Pyodide** directly in your browser tab (no backend servers required).
-3. **Live Math Previews**: Real-time rendering of mathematical formulas, equations, theorems, and expandible proofs via KaTeX.
-
-### 📝 Try it now:
-1. Click on \`course.xml\` in the explorer sidebar.
-2. Edit some mathematical equations (e.g., change the vectors or write some text).
-3. Watch the preview reload dynamically using WebAssembly!
-
-*Note: Server-dependent features like Git Push and collaborative team session sharing are disabled in the standalone client demo.*`
-};
+// Bumped from _v1 when the demo became a real PreTeXt article, so a returning
+// visitor gets it instead of their stored copy of the old sample.
+const MOCK_FILES_KEY = 'proofdesk_demo_files_v2';
 
 const getDemoFiles = (): Record<string, string> => {
   try {
@@ -106,7 +53,7 @@ const getDemoFiles = (): Record<string, string> => {
   } catch {
     /* ignore */
   }
-  return DEFAULT_MOCK_FILES;
+  return { ...DEMO_FILES };
 };
 
 const saveDemoFiles = (files: Record<string, string>) => {
@@ -117,12 +64,7 @@ const saveDemoFiles = (files: Record<string, string>) => {
   }
 };
 
-const MOCK_TREE = [
-  { name: 'course.xml', path: 'course.xml', type: 'file' as const, size: 1200 },
-  { name: 'styles.css', path: 'styles.css', type: 'file' as const, size: 100 },
-  { name: 'interactive.js', path: 'interactive.js', type: 'file' as const, size: 100 },
-  { name: 'README.md', path: 'README.md', type: 'file' as const, size: 800 }
-];
+const MOCK_TREE = DEMO_TREE;
 
 export const requestJson = async <T>(input: RequestInfo | URL, init: RequestInit = {}, fallbackMessage = 'Request failed') => {
   const urlString = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : (input as Request).url || String(input));
@@ -220,7 +162,7 @@ export const requestJson = async <T>(input: RequestInfo | URL, init: RequestInit
     }
     if (pathname.includes('/git/diff')) {
       return {
-        filePath: 'course.xml',
+        filePath: DEMO_MAIN_FILE,
         staged: '',
         unstaged: ''
       } as unknown as T;

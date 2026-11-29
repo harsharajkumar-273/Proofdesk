@@ -92,7 +92,13 @@ def pretext_to_html(xml_content):
         tail_html = clean_text(node.tail)
 
         # Map PreTeXt tags to responsive classes
-        if tag in ('pretext', 'article', 'book'):
+        if tag == 'pretext' and (node.find('article') is not None or node.find('book') is not None):
+            # The <article> or <book> inside supplies the page wrapper; wrapping the root too would nest two.
+            return f"{inner_html}{tail_html}"
+        elif tag == 'docinfo':
+            # Document settings and LaTeX macros, not content: printing them would show raw markup in the preview.
+            return tail_html
+        elif tag in ('pretext', 'article', 'book'):
             return f"<article class='pretext-content p-6 max-w-4xl mx-auto bg-white dark:bg-zinc-950 text-zinc-800 dark:text-zinc-200 font-sans leading-relaxed'>{inner_html}</article>{tail_html}"
         elif tag == 'introduction':
             return f"<div class='introduction border-b border-zinc-200 dark:border-zinc-800 pb-4 mb-6 italic text-zinc-550 dark:text-zinc-400'>{inner_html}</div>{tail_html}"
@@ -140,11 +146,13 @@ def pretext_to_html(xml_content):
         elif tag == 'proof':
             return f"<details class='proof-details border border-zinc-200 dark:border-zinc-800 rounded-xl my-4 bg-zinc-50/20 dark:bg-zinc-900/10'><summary class='font-bold text-xs text-indigo-650 dark:text-indigo-400 cursor-pointer p-3 select-none hover:bg-zinc-50/50 dark:hover:bg-zinc-800/10 rounded-t-xl'>Proof (click to expand)</summary><div class='p-4 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/50 rounded-b-xl text-sm'>{inner_html}</div></details>{tail_html}"
         elif tag == 'ol':
-            return f"<ol class='list-decimal list-inside pl-4 my-3 flex flex-col gap-1.5 text-sm'>{inner_html}</ol>{tail_html}"
+            return f"<ol class='list-decimal list-outside pl-6 my-3 flex flex-col gap-1.5 text-sm'>{inner_html}</ol>{tail_html}"
         elif tag == 'ul':
-            return f"<ul class='list-disc list-inside pl-4 my-3 flex flex-col gap-1.5 text-sm'>{inner_html}</ul>{tail_html}"
-        elif tag == 'item':
-            return f"<li class='text-zinc-650 dark:text-zinc-300'>{inner_html}</li>{tail_html}"
+            return f"<ul class='list-disc list-outside pl-6 my-3 flex flex-col gap-1.5 text-sm'>{inner_html}</ul>{tail_html}"
+        elif tag in ('item', 'li'):
+            # PreTeXt's list item is <li>; <item> is kept for older sample documents.
+            # Real PreTeXt wraps an item's text in <p>; keep that block inline with the marker, with tight spacing.
+            return f"<li class='text-zinc-650 dark:text-zinc-300 [&>p]:my-1'>{inner_html}</li>{tail_html}"
         elif tag == 'url':
             href = esc(safe_url(node.get('href', '')))
             text = inner_html if inner_html else href

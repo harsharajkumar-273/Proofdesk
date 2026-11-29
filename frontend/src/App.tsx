@@ -114,12 +114,18 @@ function App() {
   const [entryNotice, setEntryNotice] = useState<EntryNotice | null>(null);
   const [showIntroSplash, setShowIntroSplash] = useState(false);
   const introPlayedRef = useRef(false);
+  // Where the visitor arrived. /demo is redirected to /editor?demo=true, but only
+  // after the session check below has run, so the path itself has to count.
+  const arrivedAtDemoRef = useRef(location.pathname === '/demo');
 
   useEffect(() => {
     const loadSession = async () => {
       const urlParams = new URLSearchParams(window.location.search);
       
-      const isDemoSession = sessionStorage.getItem('standaloneDemo') === 'true' || urlParams.get('demo') === 'true';
+      const isDemoSession =
+        sessionStorage.getItem('standaloneDemo') === 'true'
+        || urlParams.get('demo') === 'true'
+        || arrivedAtDemoRef.current;
       if (isDemoSession) {
         sessionStorage.setItem('standaloneDemo', 'true');
         if (!sessionStorage.getItem('selectedRepo')) {

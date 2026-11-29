@@ -170,7 +170,12 @@ function checkForbiddenNesting(
 ): void {
   const ancestors = stack.map((e) => e.name);
 
-  if (MATH_ELEMENTS.has(token.name) && ancestors.some((a) => MATH_ELEMENTS.has(a))) {
+  // <mrow> is how <md> and <mdn> hold their lines of display math, so directly
+  // inside one it is correct. Anywhere else inside math it is still wrong.
+  const parent = ancestors[ancestors.length - 1];
+  const isRowOfDisplayMath = token.name === 'mrow' && (parent === 'md' || parent === 'mdn');
+
+  if (!isRowOfDisplayMath && MATH_ELEMENTS.has(token.name) && ancestors.some((a) => MATH_ELEMENTS.has(a))) {
     issues.push(makeIssue(
       content, token.offset, token.tagLength,
       `<${token.name}> cannot be nested inside a math element`,
