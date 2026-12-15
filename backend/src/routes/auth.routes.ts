@@ -5,6 +5,8 @@ import localTestRepoService from '../services/localTestRepoService.js';
 import userRepository from '../repositories/user.repository.js';
 import {
   buildGitHubAuthUrl,
+  GITHUB_SCOPE_PRIVATE,
+  GITHUB_SCOPE_PUBLIC,
   deriveCodeChallenge,
   getAuthenticatedGitHubUser,
   getFrontendUrl,
@@ -35,6 +37,8 @@ export const createAuthRouter = (): Router => {
       redirectUri: redirectUri!,
       state,
       codeChallenge: deriveCodeChallenge(codeVerifier),
+      // Private-repository access is opt-in: /auth/github?access=private.
+      scope: req.query.access === 'private' ? GITHUB_SCOPE_PRIVATE : GITHUB_SCOPE_PUBLIC,
     });
     console.log('Redirecting to GitHub OAuth');
     res.redirect(authUrl);

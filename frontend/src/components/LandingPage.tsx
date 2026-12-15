@@ -96,7 +96,10 @@ const LandingPage: React.FC<LandingPageProps> = ({ hasWorkspaceAccess, entryNoti
       fullName: 'demo/pretext-sandbox',
       defaultBranch: 'main'
     }));
-    navigate('/editor');
+    // A full navigation, not navigate(): App only reads the demo flag when it
+    // mounts, so a client-side route change would hit the access guard on
+    // /editor and bounce straight back to the landing page.
+    window.location.assign('/editor?demo=true');
   };
 
   return (
@@ -209,6 +212,17 @@ const LandingPage: React.FC<LandingPageProps> = ({ hasWorkspaceAccess, entryNoti
               )}
             </div>
             <p className="mt-4 text-xs text-zinc-400">Free to use · No credit card · Sign in with GitHub</p>
+            {!hasWorkspaceAccess && (
+              <p className="mt-1 text-xs text-zinc-400">
+                Sign-in requests access to your public repositories only.{' '}
+                <a
+                  href={`${backendUrl}/auth/github?access=private`}
+                  className="underline hover:text-zinc-600 dark:hover:text-zinc-200"
+                >
+                  Need private repositories?
+                </a>
+              </p>
+            )}
           </div>
 
           {/* Product Mockup */}

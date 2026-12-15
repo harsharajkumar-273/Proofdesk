@@ -13,18 +13,25 @@ export const getFrontendUrl = (): string => process.env.FRONTEND_URL || 'http://
 export const deriveCodeChallenge = (codeVerifier: string): string =>
   crypto.createHash('sha256').update(codeVerifier).digest('base64url');
 
+// Least-privilege defaults. Public repositories only unless the user explicitly
+// opts in to private access. No `user` scope: GET /user needs none.
+export const GITHUB_SCOPE_PUBLIC = 'public_repo';
+export const GITHUB_SCOPE_PRIVATE = 'repo';
+
 export const buildGitHubAuthUrl = ({
   clientId,
   redirectUri,
   state,
   codeChallenge,
+  scope = GITHUB_SCOPE_PUBLIC,
 }: {
   clientId: string;
   redirectUri: string;
   state: string;
   codeChallenge: string;
+  scope?: string;
 }): string =>
-  `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${redirectUri}&scope=repo,user&state=${state}` +
+  `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${redirectUri}&scope=${encodeURIComponent(scope)}&state=${state}` +
   `&code_challenge=${codeChallenge}&code_challenge_method=S256`;
 
 export const getAuthenticatedGitHubUser = async (token: string, existingSession: any = null): Promise<any> => {
