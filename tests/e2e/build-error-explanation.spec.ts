@@ -101,9 +101,13 @@ const openSeededEditorWorkspace = async (page: Page) => {
 test('a failed build keeps the log open, explains the error, and jumps to it', async ({ page }) => {
   test.setTimeout(90_000);
   const mocks = await mockFailingStreamedBuild(page);
-  // Opening the workspace starts its build through /build/init, which the
-  // mock turns into a streamed build that fails.
   await openSeededEditorWorkspace(page);
+
+  // Opening a repository no longer compiles the whole book on its own: that
+  // made every open cost a multi-minute build before anyone could type. The
+  // author starts it, which is what this test now does.
+  await expect(page.locator('[data-file-path="course.xml"]')).toBeVisible({ timeout: 45_000 });
+  await page.getByTestId('build-repository-button').click();
 
   // The regression: the panel used to close the moment the build finished.
   const panel = page.getByRole('dialog', { name: 'Build log' });

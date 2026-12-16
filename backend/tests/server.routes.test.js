@@ -449,6 +449,24 @@ describe('active backend routes', () => {
     assert.ok(response.body.sessionId);
   });
 
+  it('audits the built book and returns findings with source locations', async () => {
+    const response = await request(app)
+      .get(`/preview/${previewSessionId}/demo.html`);
+    assert.equal(response.status, 401, 'anonymous callers cannot trigger a report');
+
+    const authed = await request(app)
+      .get(`/build/a11y/${previewSessionId}`)
+      .set('Cookie', await previewCookie());
+
+    assert.equal(authed.status, 200);
+    assert.ok(Array.isArray(authed.body.findings));
+    assert.ok(authed.body.pagesAudited >= 1);
+    assert.deepEqual(authed.body.rulesChecked.includes('math-image-alt'), true);
+    for (const finding of authed.body.findings) {
+      assert.ok(finding.rule && finding.wcag && finding.message && finding.page);
+    }
+  });
+
   it('rewrites nested preview asset paths for knowls and shared CSS', async () => {
     const knowlResponse = await request(app)
       .get(`/preview/${previewSessionId}/knowl/sample.html`)
@@ -498,6 +516,40 @@ describe('active backend routes', () => {
     const response = await request(app)
       .get(`/preview/${previewSessionId}/demo.html`)
       .set('Authorization', 'Bearer not-a-real-token');
+    assert.equal(response.status, 401);
+  });
+
+  it('serves the operator-served demo build to a visitor who has not signed in', async () => {
+    // The landing page offers a demo before anyone signs in. It is the
+    // prewarmed, public textbook build, marked on the server by prewarm(); an
+    // anonymous visitor may read it, which is the whole point of the button.
+    const demoSessionId = 'bbbbbbbbbbbbbbbb';
+    buildExecutor.setSession(demoSessionId, {
+      owner: 'demo',
+      repo: 'course-demo',
+      repoPath: path.resolve(getProofdeskDataPath(demoSessionId, 'repo')),
+      outputPath: previewOutputDir,
+      isDemo: true,
+    });
+
+    const response = await request(app).get(`/preview/${demoSessionId}/demo.html`);
+
+    assert.equal(response.status, 200);
+    assert.match(response.text, /Local preview ready|demo/i);
+  });
+
+  it('still refuses an anonymous preview of an ordinary session', async () => {
+    const privateSessionId = 'cccccccccccccccc';
+    buildExecutor.setSession(privateSessionId, {
+      owner: 'demo',
+      repo: 'course-demo',
+      repoPath: path.resolve(getProofdeskDataPath(privateSessionId, 'repo')),
+      outputPath: previewOutputDir,
+      creatorLogin: 'someone-else',
+    });
+
+    const response = await request(app).get(`/preview/${privateSessionId}/demo.html`);
+
     assert.equal(response.status, 401);
   });
 

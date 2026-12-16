@@ -32,6 +32,30 @@ To help us triage and resolve the issue quickly, please include the following de
 3. **Remediation**: We will develop a fix and test it thoroughly.
 4. **Disclosure**: Once the fix is deployed and the vulnerability is resolved, we will publish a security advisory and publicly acknowledge your contribution (unless you prefer to remain anonymous).
 
+## What Proofdesk asks GitHub for
+
+Proofdesk is read-only by default. The OAuth request carries **no `scope`
+parameter at all**, which gives GitHub's read-only public access: enough to list
+and clone your public repositories, which is all that opening a textbook needs.
+`GET /user` needs no scope either, so the `user` scope is never requested.
+
+Everything else happens in a per-user workspace clone on the server: editing,
+building (whole book or a single section), the accessibility audit, saving,
+committing and draft snapshots. Only `git push` writes back to GitHub, so the
+broader award is requested at that moment rather than at sign-in:
+
+| Tier | Asked for | How it is requested |
+| --- | --- | --- |
+| Read-only (default) | nothing | `GET /auth/github` |
+| Write to public repositories | `public_repo` | `GET /auth/github?access=public`, or the Push prompt in the editor |
+| Write to private repositories | `repo` | `GET /auth/github?access=private` (always explicit) |
+
+The scopes GitHub reports granting are stored on the server-side session and
+returned by `GET /auth/session` as `scopes` and `canWriteToRepos`; the editor
+uses the latter to offer the upgrade instead of letting a push fail. The
+post-authorization return path is validated as a single-slash same-origin path,
+so an upgrade cannot be turned into an open redirect.
+
 ## Recent Security Enhancements
 
 We are continuously working to improve the security posture of Proofdesk. Recent proactive measures include:

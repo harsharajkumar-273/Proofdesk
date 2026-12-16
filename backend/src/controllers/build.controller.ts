@@ -8,6 +8,7 @@ import { getWorkspaceSession, prepareWorkspace } from '../services/workspaceServ
 import { createShareToken, getShareToken } from '../services/shareTokenStore.js';
 import { listPreviewSnapshots, readPreviewSnapshotHtml } from '../services/previewHistoryService.js';
 import { injectLatestPreTeXtLayoutFix } from '../services/previewTransformService.js';
+import { auditBuiltOutput } from '../services/accessibilityAuditService.js';
 import { buildFailurePayload } from '../utils/buildDiagnostics.js';
 import { createRateLimiter } from '../utils/rateLimiter.js';
 import { canAccessBuildSession } from '../middleware/auth.js';
@@ -400,6 +401,60 @@ export const shareBuild = async (req: Request, res: Response): Promise<any> => {
   } catch (error: any) {
     console.error('Share token error:', error.message);
     res.status(500).json({ error: 'Failed to create share link' });
+  }
+};
+
+/**
+ * Accessibility audit of the session's built book.
+ *
+ * pretext-tools validates the source; this looks at the compiled pages, where
+ * WCAG failures actually appear (generated navigation, figure alt text, table
+ * headers, mathematics baked into images). Each finding carries the source
+ * file and line of the section it came from, so the editor can open it.
+ */
+export const getAccessibilityReport = async (req: Request, res: Response): Promise<any> => {
+  const { sessionId } = req.params as any;
+  if (!/^[0-9a-f]{16}$/.test(sessionId)) {
+    return res.status(400).json({ error: 'Invalid session ID' });
+  }
+
+  const session = buildExecutor.getSession(sessionId);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  if (!session.outputPath) {
+    return res.status(409).json({ error: 'Build the book before checking accessibility — there is no compiled output yet.' });
+  }
+
+  try {
+    const report = await auditBuiltOutput({
+      outputPath: session.outputPath,
+      repoPath: session.repoPath,
+    });
+    res.json({ ...report, sessionId });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+/**
+ * Stops a running build at the author's request. Without this the log panel
+ * could only be closed, and a mistaken or doomed build held the workspace's
+ * container until it finished or timed out.
+ */
+export const cancelBuild = async (req: Request, res: Response): Promise<any> => {
+  const { sessionId } = req.params as any;
+  if (!/^[0-9a-f]{16}$/.test(sessionId)) {
+    return res.status(400).json({ error: 'Invalid session ID' });
+  }
+
+  const session = buildExecutor.getSession(sessionId);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  try {
+    const result = await buildExecutor.cancelBuild(sessionId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
   }
 };
 

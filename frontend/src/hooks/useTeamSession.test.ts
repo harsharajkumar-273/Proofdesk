@@ -136,13 +136,35 @@ describe('useTeamSession', () => {
     expect(result.current.teamSessionNotice).toBe('Invite code copied');
   });
 
-  it('falls back to a prompt when the clipboard is unavailable', async () => {
+  it('asks the author to copy the code themselves when the clipboard is unavailable', async () => {
     setTeamSession(created);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
     const prompt = vi.spyOn(window, 'prompt').mockReturnValue(null);
     const { result } = setup();
-    await act(() => result.current.copyTeamInviteCode());
-    expect(prompt).toHaveBeenCalledWith('Copy this invite code', 'ABC123');
+
+    let copied: boolean | undefined;
+    await act(async () => {
+      copied = await result.current.copyTeamInviteCode();
+    });
+
+    // No native dialog, and the caller learns the code did not reach the clipboard.
+    expect(prompt).not.toHaveBeenCalled();
+    expect(copied).toBe(false);
+    expect(result.current.teamSessionNotice).toContain('select the code in the toolbar');
     prompt.mockRestore();
+  });
+
+  it('reports a successful copy to the caller', async () => {
+    setTeamSession(created);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const { result } = setup();
+
+    let copied: boolean | undefined;
+    await act(async () => {
+      copied = await result.current.copyTeamInviteCode();
+    });
+
+    expect(copied).toBe(true);
   });
 });

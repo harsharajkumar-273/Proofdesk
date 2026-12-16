@@ -9,6 +9,8 @@ export const EDITOR_MIN_PERCENT = 30;
 export const EDITOR_MAX_PERCENT = 70;
 /** Gap between the sidebar and the editor area, used when converting drags to a percentage. */
 const SIDEBAR_GUTTER = 12;
+/** How far one arrow-key press moves a separator. */
+const KEYBOARD_STEP_PX = 16;
 
 export const isCompactEditorViewport = () =>
   typeof window !== 'undefined' && window.innerWidth < COMPACT_VIEWPORT_MAX_WIDTH;
@@ -32,7 +34,10 @@ const readStoredSplitView = (): boolean => {
 
 /**
  * Owns the editor shell's layout state: compact-viewport detection, sidebar
- * visibility/width, the editor/preview split, and the drag handles that resize them.
+ * visibility/width, the editor/preview split, and the handles that resize them.
+ *
+ * The handles use pointer events, so a finger, a pen and a mouse all work, and
+ * they are also drivable from the keyboard (arrow keys on a focused separator).
  */
 export function useEditorLayout() {
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() => isCompactEditorViewport());
@@ -75,18 +80,28 @@ export function useEditorLayout() {
     });
   }, []);
 
+  /**
+   * Tracks one drag from pointerdown to pointerup. Every exit path removes the
+   * listeners: a pointer released outside the window used to leave the pane
+   * following the cursor with no way to stop it.
+   */
   const startDrag = useCallback((startX: number, onMove: (deltaPx: number) => void) => {
-    const handleMove = (event: MouseEvent) => onMove(event.clientX - startX);
-    const handleStop = () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleStop);
+    const handleMove = (event: PointerEvent) => onMove(event.clientX - startX);
+    const stop = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('blur', stop);
     };
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleStop);
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    window.addEventListener('blur', stop);
   }, []);
 
   const handleSidebarResizeStart = useCallback(
-    (event: React.MouseEvent) => {
+    (event: React.PointerEvent) => {
       event.preventDefault();
       const startWidth = layoutRef.current.sidebarWidth;
       startDrag(event.clientX, (deltaPx) => setSidebarWidth(clampSidebarWidth(startWidth, deltaPx)));
@@ -95,17 +110,37 @@ export function useEditorLayout() {
   );
 
   const handleEditorResizeStart = useCallback(
-    (event: React.MouseEvent) => {
+    (event: React.PointerEvent) => {
       event.preventDefault();
       const startPercent = layoutRef.current.editorWidth;
       startDrag(event.clientX, (deltaPx) => {
         const { sidebarOpen: open, sidebarWidth: width } = layoutRef.current;
-        const containerWidth = window.innerWidth - (open ? width + SIDEBAR_GUTTER : 0);
+        const containerWidth = Math.max(1, window.innerWidth - (open ? width + SIDEBAR_GUTTER : 0));
         setEditorWidth(clampEditorWidthPercent(startPercent, deltaPx, containerWidth));
       });
     },
     [startDrag],
   );
+
+  /** Arrow-key resizing for the sidebar separator (16px per press). */
+  const handleSidebarResizeKeyDown = useCallback((event: React.KeyboardEvent) => {
+    const step = event.key === 'ArrowLeft' ? -KEYBOARD_STEP_PX : event.key === 'ArrowRight' ? KEYBOARD_STEP_PX : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    setSidebarWidth((current) => clampSidebarWidth(current, step));
+  }, []);
+
+  /** Arrow-key resizing for the editor/preview separator (16px per press). */
+  const handleEditorResizeKeyDown = useCallback((event: React.KeyboardEvent) => {
+    const direction = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+    if (direction === 0) return;
+    event.preventDefault();
+    setEditorWidth((current) => {
+      const { sidebarOpen: open, sidebarWidth: width } = layoutRef.current;
+      const containerWidth = Math.max(1, window.innerWidth - (open ? width + SIDEBAR_GUTTER : 0));
+      return clampEditorWidthPercent(current, direction * KEYBOARD_STEP_PX, containerWidth);
+    });
+  }, []);
 
   return {
     isCompactViewport,
@@ -118,5 +153,7 @@ export function useEditorLayout() {
     toggleSplitView,
     handleSidebarResizeStart,
     handleEditorResizeStart,
+    handleSidebarResizeKeyDown,
+    handleEditorResizeKeyDown,
   };
 }

@@ -298,7 +298,7 @@ export const startServer = async () => {
       console.log(`Pre-warming ${prewarmList.length} repo(s): ${prewarmList.map((repo: any) => `${repo.owner}/${repo.repo}`).join(', ')}`);
       for (const repoInfo of prewarmList) {
         if (repoInfo) {
-          buildExecutor.prewarm(repoInfo.owner, repoInfo.repo, null).catch(() => {});
+          buildExecutor.prewarm(repoInfo.owner, repoInfo.repo, null, { demo: true }).catch(() => {});
         }
       }
     }

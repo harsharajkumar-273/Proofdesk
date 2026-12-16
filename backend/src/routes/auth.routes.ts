@@ -5,11 +5,15 @@ import localTestRepoService from '../services/localTestRepoService.js';
 import userRepository from '../repositories/user.repository.js';
 import {
   buildGitHubAuthUrl,
-  GITHUB_SCOPE_PRIVATE,
-  GITHUB_SCOPE_PUBLIC,
+  canWriteToRepositories,
   deriveCodeChallenge,
   getAuthenticatedGitHubUser,
   getFrontendUrl,
+  parseGrantedScopes,
+  safeReturnPath,
+  GITHUB_SCOPE_PRIVATE,
+  GITHUB_SCOPE_PUBLIC,
+  GITHUB_SCOPE_READ_ONLY,
 } from '../services/githubIdentity.js';
 import {
   getMonitoringContextFromRequest,
@@ -32,13 +36,25 @@ export const createAuthRouter = (): Router => {
 
     const state = authSessionStore.createOAuthState(res);
     const codeVerifier = authSessionStore.createPkceVerifier(res);
+    // Set when authorization happens mid-edit (granting write access), so the
+    // author lands back in their repository instead of on the landing page.
+    authSessionStore.rememberOAuthReturn(res, safeReturnPath(req.query.returnTo));
     const authUrl = buildGitHubAuthUrl({
       clientId: clientId!,
       redirectUri: redirectUri!,
       state,
       codeChallenge: deriveCodeChallenge(codeVerifier),
-      // Private-repository access is opt-in: /auth/github?access=private.
-      scope: req.query.access === 'private' ? GITHUB_SCOPE_PRIVATE : GITHUB_SCOPE_PUBLIC,
+      // Three tiers, narrowest first:
+      //   (default)        read-only public access — enough to open, edit, build,
+      //                    audit and commit locally; GitHub refuses to push
+      //   ?access=public   write to public repositories (asked for on first push)
+      //   ?access=private  write to private repositories too (opt-in)
+      scope:
+        req.query.access === 'private'
+          ? GITHUB_SCOPE_PRIVATE
+          : req.query.access === 'public'
+            ? GITHUB_SCOPE_PUBLIC
+            : GITHUB_SCOPE_READ_ONLY,
     });
     console.log('Redirecting to GitHub OAuth');
     res.redirect(authUrl);
@@ -125,14 +141,24 @@ export const createAuthRouter = (): Router => {
         avatarUrl: user.avatar_url || undefined,
       });
 
+      // What was actually granted, which on an upgrade call includes the earlier
+      // read-only grant. Stored so the editor can offer the upgrade instead of
+      // letting a push fail with GitHub's opaque 403.
+      const grantedScopes = parseGrantedScopes(
+        (tokenResponse.data as { scope?: string }).scope ||
+          (tokenResponse.headers?.['x-oauth-scopes'] as string | undefined),
+      );
+
       const session = await authSessionStore.createSession({
         accessToken,
         mode: 'github',
         user,
+        scopes: grantedScopes,
       });
 
       authSessionStore.attachSessionCookie(res, session.id);
-      res.redirect(getFrontendUrl());
+      const returnTo = authSessionStore.readAndClearOAuthReturn(req, res);
+      res.redirect(`${getFrontendUrl()}${returnTo || ''}`);
     } catch (error: any) {
       console.error('OAuth callback error:', error.response?.data || error.message);
       await recordMonitoringEvent({
@@ -165,6 +191,11 @@ export const createAuthRouter = (): Router => {
         authenticated: true,
         mode: session.mode || 'github',
         user,
+        // The editor offers the write-access upgrade with this, instead of
+        // letting a push fail. A local test session holds a write-capable token.
+        scopes: session.scopes ?? [],
+        canWriteToRepos:
+          session.mode === 'local-test' ? true : canWriteToRepositories(session.scopes ?? []),
       });
     } catch (error: any) {
       console.error('Session validation error:', error.message);

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { editor } from 'monaco-editor';
 import type * as Monaco from 'monaco-editor';
 import {
+  AlertTriangle,
   ArrowUpRight,
   BookOpen,
   Check,
@@ -27,7 +28,11 @@ interface PreviewPaneProps {
   compilationMode: 'repository' | 'file';
   activeTab: { language?: string; content: string } | null;
   editorWidth: number;
-  onEditorResizeStart: (event: React.MouseEvent<HTMLDivElement>) => void;
+  onEditorResizeStart: (event: React.PointerEvent<HTMLDivElement>) => void;
+  /** Arrow-key resizing for the split, so it works without a mouse. */
+  onEditorResizeKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void;
+  /** Current split, exposed to assistive technology on the separator. */
+  editorWidthPercent?: number;
   onEditorDidMount: (editor: editor.IStandaloneCodeEditor, monaco: typeof Monaco) => void;
   onEditorChange: (value?: string) => void;
   MonacoEditor: React.ComponentType<Record<string, unknown>>;
@@ -54,7 +59,38 @@ interface PreviewPaneProps {
   splitView: boolean;
   compilerRuntime?: 'docker' | 'wasm';
   onChangeCompilerRuntime?: (runtime: 'docker' | 'wasm') => void;
+  /** Set when the last successful build covered one section only. */
+  builtSectionXmlId?: string | null;
+  /** Builds only the open file's section; offered in the preview menu. */
+  onBuildSection?: () => void;
+  /** The xml:id the section build would use, when the open file has one. */
+  sectionXmlId?: string | null;
+  /**
+   * What the author is looking at when the last build failed: the title of the
+   * problem in plain English and, when we know it, what to do next.
+   */
+  buildFailure?: { title: string; advice?: string } | null;
+  /**
+   * Where the rendered pages come from: a draft drawn in the browser while you
+   * type, or a full build of the whole book on the server.
+   */
+  previewSource?: 'in-browser' | 'server';
+  /** True when the last build failed and an older, successful build is still on screen. */
+  stale?: boolean;
 }
+
+const SOURCE_BADGE: Record<'in-browser' | 'server', { label: string; hint: string; className: string }> = {
+  'in-browser': {
+    label: 'Draft preview (in browser, partial)',
+    hint: 'Drawn in your browser as you type. Common PreTeXt elements only — run a full build to see the finished book.',
+    className: 'bg-amber-900/60 text-amber-200',
+  },
+  server: {
+    label: 'Server build',
+    hint: 'Built by the full PreTeXt toolchain on the server, so every element your book uses is rendered.',
+    className: 'bg-emerald-900/60 text-emerald-200',
+  },
+};
 
 /** An icon-only toolbar button. The label doubles as tooltip and accessible name. */
 const ToolbarButton: React.FC<{
@@ -107,6 +143,9 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
   activeTab,
   editorWidth,
   onEditorResizeStart,
+  onEditorResizeKeyDown,
+  editorWidthPercent,
+  builtSectionXmlId,
   onEditorDidMount,
   onEditorChange,
   MonacoEditor,
@@ -133,11 +172,28 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
   splitView,
   compilerRuntime = 'wasm',
   onChangeCompilerRuntime,
+  onBuildSection,
+  sectionXmlId,
+  buildFailure = null,
+  previewSource,
+  stale = false,
 }) => {
   const [shareState, setShareState] = useState<'idle' | 'loading' | 'copied'>('idle');
   const [reviewLinkCopied, setReviewLinkCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Set when the browser refuses a clipboard write: the URL is then shown in a
+  // read-only field so the author can select and copy it themselves.
+  const [manualCopy, setManualCopy] = useState<{ label: string; url: string } | null>(null);
+  const [copyNotice, setCopyNotice] = useState('');
+  const manualCopyRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  // The URL lands in the field already selected, ready for Ctrl/⌘ + C.
+  useEffect(() => {
+    if (!manualCopy) return;
+    manualCopyRef.current?.focus();
+    manualCopyRef.current?.select();
+  }, [manualCopy]);
 
   // The "More" menu closes on an outside click or Escape.
   useEffect(() => {
@@ -165,17 +221,33 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
     a.click();
   }, [sessionId, apiUrl]);
 
+  /** Copies `url`, reporting whether the browser allowed it. Never throws. */
+  const copyToClipboard = useCallback(async (url: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(url);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const handleCopyReviewLink = useCallback(async () => {
     if (!sessionId) return;
     const url = `${window.location.origin}/review/${sessionId}`;
-    await navigator.clipboard.writeText(url).catch(() => window.prompt('Copy review link', url));
+    setCopyNotice('');
+    if (!(await copyToClipboard(url))) {
+      setManualCopy({ label: 'Review link', url });
+      return;
+    }
+    setManualCopy(null);
     setReviewLinkCopied(true);
     setTimeout(() => setReviewLinkCopied(false), 2500);
-  }, [sessionId]);
+  }, [sessionId, copyToClipboard]);
 
   const handleSharePreview = useCallback(async () => {
     if (!sessionId || shareState === 'loading') return;
     setShareState('loading');
+    setCopyNotice('');
     try {
       const res = await fetch(`${apiUrl}/build/share/${encodeURIComponent(sessionId)}`, {
         method: 'POST',
@@ -185,13 +257,20 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
       });
       if (!res.ok) throw new Error('Failed to create share link');
       const { url } = await res.json() as { url: string };
-      await navigator.clipboard.writeText(url);
+      if (!(await copyToClipboard(url))) {
+        setManualCopy({ label: 'Share link', url });
+        setShareState('idle');
+        return;
+      }
+      setManualCopy(null);
       setShareState('copied');
       setTimeout(() => setShareState('idle'), 2500);
     } catch {
+      // Say what happened and what to do; a share link can always be tried again.
       setShareState('idle');
+      setCopyNotice('We could not create a share link just now. Please try again.');
     }
-  }, [sessionId, apiUrl, previewUrl, shareState]);
+  }, [sessionId, apiUrl, previewUrl, shareState, copyToClipboard]);
 
   // Monaco stays mounted even with no file open (its instance is wired into
   // collaboration and markers), so the empty state is laid over it.
@@ -221,7 +300,7 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
             <p className="text-sm font-semibold text-zinc-700 dark:text-zinc-200">No file open</p>
             <p className="mt-1 text-xs leading-relaxed text-zinc-500">
               Choose a file from the explorer to start editing. The preview updates as you type.
-              Press <kbd className="rounded border border-zinc-200 bg-zinc-50 px-1 py-0.5 font-mono text-[10px]">Ctrl/⌘ K</kbd> to find a file or command.
+              Press <kbd className="rounded border border-zinc-200 bg-zinc-50 px-1 py-0.5 font-mono text-xs">Ctrl/⌘ K</kbd> to find a file or command.
             </p>
           </div>
         </div>
@@ -238,6 +317,11 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
   // and HTML render in the browser as you type) is still worth showing beside
   // the editor. Other file types have no draft, so the editor takes the width.
   const showPreview = splitView && (compilationMode === 'repository' || Boolean(srcDocContent));
+
+  // Say plainly what is on screen. A draft drawn in the browser is not the
+  // finished book, so it is labelled as such instead of passing for a build.
+  const source: 'in-browser' | 'server' | null = previewSource
+    ?? (srcDocContent ? 'in-browser' : previewUrl || compiledOutput ? 'server' : null);
 
   if (!showPreview) {
     return (
@@ -258,9 +342,17 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
       </div>
 
       <div
-        className="editor-split-resizer w-1 flex-shrink-0 cursor-col-resize transition-colors hover:bg-blue-500 active:bg-blue-500"
-        onMouseDown={onEditorResizeStart}
-        style={{ cursor: 'col-resize' }}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize the editor and the preview"
+        aria-valuenow={editorWidthPercent}
+        aria-valuemin={30}
+        aria-valuemax={70}
+        tabIndex={0}
+        className="editor-split-resizer w-1 flex-shrink-0 cursor-col-resize transition-colors hover:bg-blue-500 focus:bg-blue-500 focus:outline-none active:bg-blue-500"
+        onPointerDown={onEditorResizeStart}
+        onKeyDown={onEditorResizeKeyDown}
+        style={{ cursor: 'col-resize', touchAction: 'none' }}
       >
         <div className="flex h-full w-full items-center justify-center">
           <LayoutGrid className="h-3 w-3 rotate-90 text-gray-600" />
@@ -273,12 +365,6 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
             <div className="flex min-w-0 items-center gap-2 overflow-hidden">
               <Eye className="h-4 w-4 flex-shrink-0 text-gray-400" aria-hidden="true" />
               <span className="text-sm font-medium text-gray-300">Preview</span>
-              {srcDocContent && (
-                <span className="flex flex-shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-green-900 px-2 py-0.5 text-[10px] font-semibold text-green-300">
-                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-green-400" />
-                  Draft
-                </span>
-              )}
               {compiling && (
                 <div className="flex flex-shrink-0 items-center whitespace-nowrap text-xs text-blue-400" role="status">
                   <RefreshCw className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />
@@ -290,7 +376,7 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
                   {collaborators.slice(0, 4).map((participant) => (
                     <div
                       key={participant.clientId}
-                      className="flex h-6 w-6 items-center justify-center rounded-full border border-gray-800 text-[10px] font-semibold text-white"
+                      className="flex h-6 w-6 items-center justify-center rounded-full border border-gray-800 text-xs font-semibold text-white"
                       style={{ backgroundColor: participant.color }}
                       title={`${getParticipantName(participant)}${participant.isSelf ? ' (You)' : ''}`}
                     >
@@ -316,11 +402,11 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
                 value={compilerRuntime}
                 onChange={(e) => onChangeCompilerRuntime?.(e.target.value as 'docker' | 'wasm')}
                 aria-label="Preview engine"
-                className="mx-1 max-w-[6.5rem] cursor-pointer rounded-md border border-gray-700 bg-gray-900 px-1.5 py-1 text-[11px] font-medium text-gray-300 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                title="WASM Sandbox renders in your browser; Cloud Docker builds on the server"
+                className="mx-1 max-w-[6.5rem] cursor-pointer rounded-md border border-gray-700 bg-gray-900 px-1.5 py-1 text-xs font-medium text-gray-300 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                title="WASM Sandbox renders a quick draft here, covering common PreTeXt elements only. Cloud Docker runs the full PreTeXt build of the whole book on the server."
               >
-                <option value="wasm" className="bg-gray-800 text-gray-200">In browser</option>
-                <option value="docker" className="bg-gray-800 text-gray-200">On server</option>
+                <option value="wasm" className="bg-gray-800 text-gray-200">In browser (draft)</option>
+                <option value="docker" className="bg-gray-800 text-gray-200">On server (full)</option>
               </select>
               <ToolbarButton label="Rebuild preview" onClick={compileRepository}>
                 <RefreshCw className={`h-4 w-4 ${compiling ? 'animate-spin' : ''}`} aria-hidden="true" />
@@ -335,6 +421,17 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
                     aria-label="Preview actions"
                     className="absolute right-0 top-full z-30 mt-1 w-64 overflow-hidden rounded-lg border border-gray-700 bg-gray-800 py-1 shadow-xl"
                   >
+                    {onBuildSection && sectionXmlId && (
+                      <MenuItem
+                        icon={<RefreshCw className="h-4 w-4" />}
+                        label={`Build only this section (${sectionXmlId}) — faster than the whole book`}
+                        disabled={compiling}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onBuildSection();
+                        }}
+                      />
+                    )}
                     {previewHistory.length > 1 && previewUrl && (
                       <MenuItem
                         icon={<SplitSquareHorizontal className="h-4 w-4" />}
@@ -381,6 +478,74 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
               </div>
             </div>
           </div>
+
+          {(manualCopy || copyNotice) && (
+            <div className="flex-shrink-0 border-b border-gray-700 bg-gray-800 px-3 py-2" data-testid="copy-fallback">
+              {manualCopy && (
+                <>
+                  <p className="text-xs leading-relaxed text-amber-300">
+                    Copying to the clipboard is not available in this browser. Select the{' '}
+                    {manualCopy.label.toLowerCase()} below and copy it.
+                  </p>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <input
+                      ref={manualCopyRef}
+                      readOnly
+                      value={manualCopy.url}
+                      aria-label={`${manualCopy.label} to copy`}
+                      onFocus={(event) => event.currentTarget.select()}
+                      className="min-w-0 flex-1 rounded border border-gray-600 bg-gray-900 px-2 py-1 font-mono text-xs text-gray-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setManualCopy(null)}
+                      className="flex-shrink-0 rounded bg-gray-700 px-2 py-1 text-xs text-gray-200 hover:bg-gray-600"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </>
+              )}
+              {copyNotice && (
+                <p className="mt-1.5 text-xs leading-relaxed text-amber-300" role="alert">
+                  {copyNotice}
+                </p>
+              )}
+            </div>
+          )}
+
+          {(source || stale) && (
+            <div className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-gray-700 bg-gray-800/60 px-3 py-1.5">
+              {source && (
+                <span
+                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ${SOURCE_BADGE[source].className}`}
+                  title={SOURCE_BADGE[source].hint}
+                  data-testid="preview-source-badge"
+                >
+                  {SOURCE_BADGE[source].label}
+                </span>
+              )}
+              {stale && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-900/60 px-2 py-0.5 text-xs font-semibold text-amber-200"
+                  data-testid="stale-preview-badge"
+                >
+                  <AlertTriangle className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+                  Showing the last successful build — your latest changes are not in it
+                </span>
+              )}
+              {builtSectionXmlId && (
+                // A section build is much faster but only that page is fresh.
+                <span
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-indigo-900/60 px-2 py-0.5 text-xs font-semibold text-indigo-200"
+                  data-testid="section-build-badge"
+                  title={`Only "${builtSectionXmlId}" was rebuilt. Other pages come from the last full build and may be out of date.`}
+                >
+                  Section build: {builtSectionXmlId}
+                </span>
+              )}
+            </div>
+          )}
 
           {previewDiffEnabled && previewHistory.length > 1 && (
             <div className="border-b border-gray-700 bg-gray-900 px-3 py-2">
@@ -434,7 +599,9 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
                 <div className="flex min-h-0 flex-col">
                   <div className="flex items-center justify-between border-b border-gray-700 bg-gray-900 px-3 py-2 text-xs text-gray-300">
                     <span>Current compiled preview</span>
-                    <span className="text-gray-500">Live</span>
+                    <span className="text-gray-500" title={stale ? 'The last build that worked. Your latest changes are not in it.' : 'The newest build of the whole book.'}>
+                      {stale ? 'Last successful build' : 'Latest build'}
+                    </span>
                   </div>
                   <iframe
                     src={previewUrl}
@@ -458,17 +625,34 @@ const PreviewPane: React.FC<PreviewPaneProps> = ({
             ) : compiledOutput ? (
               <div className="h-full w-full overflow-auto" dangerouslySetInnerHTML={{ __html: compiledOutput }} />
             ) : (
-              <div className="flex h-full items-center justify-center text-gray-500">
-                <div className="text-center">
-                  <Package className="mx-auto mb-3 h-12 w-12 opacity-50" />
-                  <p className="text-sm">Open an HTML file or build the repository to see preview</p>
-                  <button
-                    onClick={compileRepository}
-                    className="mt-3 rounded bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
-                  >
-                    Build Repository
-                  </button>
-                </div>
+              <div className="flex h-full items-center justify-center overflow-y-auto p-6 text-gray-500">
+                {buildFailure ? (
+                  <div className="max-w-sm text-center" data-testid="build-failure-state">
+                    <AlertTriangle className="mx-auto mb-3 h-10 w-10 text-rose-400" aria-hidden="true" />
+                    <p className="text-sm font-semibold text-gray-200">The build did not finish</p>
+                    <p className="mt-1.5 text-sm leading-relaxed text-gray-300">{buildFailure.title}</p>
+                    {buildFailure.advice && (
+                      <p className="mt-2 text-xs leading-relaxed text-gray-400">{buildFailure.advice}</p>
+                    )}
+                    <button
+                      onClick={compileRepository}
+                      className="mt-3 rounded bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
+                    >
+                      Try building again
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-center">
+                    <Package className="mx-auto mb-3 h-12 w-12 opacity-50" aria-hidden="true" />
+                    <p className="text-sm">Open an HTML file or build the repository to see preview</p>
+                    <button
+                      onClick={compileRepository}
+                      className="mt-3 rounded bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
+                    >
+                      Build Repository
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

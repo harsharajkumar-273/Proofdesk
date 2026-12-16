@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { EditorApiError } from '../utils/editorApi';
-import { useBuildErrorExplanation } from './useBuildErrorExplanation';
+import { EXPLANATION_UNAVAILABLE_REASON, useBuildErrorExplanation } from './useBuildErrorExplanation';
 
 const requestJson = vi.hoisted(() => vi.fn());
 vi.mock('../utils/editorApi', async (importOriginal) => ({
@@ -42,10 +42,31 @@ describe('useBuildErrorExplanation', () => {
   it('marks the feature unavailable, without an error, when the server has no AI key', async () => {
     requestJson.mockRejectedValueOnce(new EditorApiError('not enabled', { status: 503, code: 'ai_not_configured' }));
     const { result } = renderHook(() => useBuildErrorExplanation('', SESSION));
+    expect(result.current.unavailableReason).toBe('');
     await act(() => result.current.explain());
     expect(result.current.unavailable).toBe(true);
     expect(result.current.status).toBe('idle');
     expect(result.current.errorMessage).toBe('');
+    expect(result.current.unavailableReason).toBe(EXPLANATION_UNAVAILABLE_REASON);
+    expect(result.current.unavailableReason).toMatch(/not available on this server/i);
+  });
+
+  it('stays unavailable once the server says so, so the control keeps its explanation', async () => {
+    requestJson.mockRejectedValueOnce(new EditorApiError('not enabled', { status: 503, code: 'ai_not_configured' }));
+    const { result } = renderHook(() => useBuildErrorExplanation('', SESSION));
+    await act(() => result.current.explain());
+    expect(result.current.unavailable).toBe(true);
+
+    act(() => result.current.reset());
+    expect(result.current.unavailable).toBe(true);
+    expect(result.current.unavailableReason).toBe(EXPLANATION_UNAVAILABLE_REASON);
+
+    // Asking again is pointless: no new request and the reason is still there.
+    await act(() => result.current.explain());
+    expect(requestJson).toHaveBeenCalledTimes(1);
+    expect(result.current.unavailable).toBe(true);
+    expect(result.current.status).toBe('idle');
+    expect(result.current.unavailableReason).toBe(EXPLANATION_UNAVAILABLE_REASON);
   });
 
   it.each([

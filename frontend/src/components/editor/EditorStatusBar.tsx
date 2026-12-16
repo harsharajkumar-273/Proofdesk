@@ -34,7 +34,7 @@ const EditorStatusBar: React.FC<EditorStatusBarProps> = ({
       {draftSaveLabel && (
         <div
           className="flex items-center gap-1.5"
-          title="Unsaved work is committed to a drafts/<username> branch in the background"
+          title="A copy of the files you have already saved is kept on the server, so a crash does not lose them. Edits you have not saved yet are not covered."
         >
           <CloudUpload
             className={`w-3 h-3 ${draftSaveFailed ? 'text-amber-500' : 'text-zinc-400'}`}

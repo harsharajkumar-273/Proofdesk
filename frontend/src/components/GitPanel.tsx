@@ -16,6 +16,7 @@ import {
   AlertCircle,
   Minus,
   Plus,
+  Lock,
 } from 'lucide-react';
 import { requestJson } from '../utils/editorApi';
 
@@ -51,7 +52,26 @@ interface GitPanelProps {
   };
   onFileClick: (path: string) => void;
   onWorkspaceRefresh?: () => void;
+  /**
+   * Whether this GitHub grant can push. Sign-in is read-only by default, so
+   * Push becomes an upgrade prompt instead of a request that fails. Optional
+   * and defaulting to true so no caller is silently blocked.
+   */
+  canPush?: boolean;
+  /** Called instead of pushing when `canPush` is false. */
+  onRequestWriteAccess?: () => void;
+  /**
+   * Asked for when the repository workspace does not arrive in time. Optional
+   * so panels that cannot restart it keep working unchanged.
+   */
+  onRetry?: () => void;
 }
+
+/**
+ * How long the panel waits for the workspace session before it admits that
+ * something went wrong. Opening a repository normally takes a second or two.
+ */
+const WORKSPACE_WAIT_MS = 20_000;
 
 // ── Colour tokens (matches the app's navy palette) ────────────────────────────
 const C = {
@@ -244,6 +264,9 @@ const GitPanel: React.FC<GitPanelProps> = ({
   repo,
   onFileClick,
   onWorkspaceRefresh,
+  onRetry,
+  canPush = true,
+  onRequestWriteAccess,
 }) => {
   const [status, setStatus] = useState<GitStatusResponse | null>(null);
   const [commitMessage, setCommitMessage] = useState('');
@@ -257,6 +280,10 @@ const GitPanel: React.FC<GitPanelProps> = ({
   const [notice, setNotice] = useState<{ tone: 'error' | 'success' | 'info'; message: string } | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  /** Set once the wait for the workspace session has clearly gone on too long. */
+  const [workspaceWaitExpired, setWorkspaceWaitExpired] = useState(false);
+  /** Bumped by Retry so the wait starts over even when nothing else changes. */
+  const [waitAttempt, setWaitAttempt] = useState(0);
 
   const request = useCallback(async <T,>(pathname: string, init: RequestInit = {}, fallbackMessage = 'Request failed') =>
     requestJson<T>(`${apiUrl}${pathname}`, {
@@ -288,6 +315,24 @@ const GitPanel: React.FC<GitPanelProps> = ({
   }, [request, selectedDiffPath, workspaceSessionId]);
 
   useEffect(() => { if (workspaceSessionId) void fetchStatus(); }, [fetchStatus, workspaceSessionId, repo.fullName]);
+
+  // Waiting forever was the old behaviour: the panel sat on "Preparing the
+  // repository workspace…" even when opening the workspace had already failed.
+  useEffect(() => {
+    if (workspaceSessionId) {
+      setWorkspaceWaitExpired(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => setWorkspaceWaitExpired(true), WORKSPACE_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [workspaceSessionId, waitAttempt]);
+
+  const handleWorkspaceRetry = () => {
+    setWorkspaceWaitExpired(false);
+    setWaitAttempt(attempt => attempt + 1);
+    onRetry?.();
+  };
 
   useEffect(() => {
     if (!workspaceSessionId || !selectedDiffPath) { setDiff(null); return; }
@@ -350,12 +395,73 @@ const GitPanel: React.FC<GitPanelProps> = ({
   if (!workspaceSessionId) {
     return (
       <div style={{ background: C.bg, height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, textAlign: 'center' }}>
-        <span style={{ color: C.textMuted, fontSize: 13 }}>Preparing the repository workspace…</span>
+        {workspaceWaitExpired ? (
+          <div
+            role="alert"
+            style={{
+              maxWidth: 300, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10,
+              padding: '18px 16px', borderRadius: 12,
+              background: C.surface, border: `1px solid ${C.border}`,
+            }}
+          >
+            <AlertCircle style={{ width: 20, height: 20, color: '#fca5a5' }} aria-hidden="true" />
+            <p style={{ margin: 0, fontSize: 13, fontWeight: 600, color: C.text }}>
+              The repository workspace did not open.
+            </p>
+            <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: C.textMuted }}>
+              Nothing was changed. Try again, and if it still does not open, reopen the repository from the
+              workspace page.
+            </p>
+            <button
+              type="button"
+              onClick={handleWorkspaceRetry}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 5,
+                fontSize: 11, fontWeight: 700, padding: '5px 14px', borderRadius: 20,
+                border: 'none', background: C.blue, color: '#fff', cursor: 'pointer',
+                transition: 'background 0.15s',
+              }}
+              onMouseEnter={e => (e.currentTarget.style.background = C.blueHover)}
+              onMouseLeave={e => (e.currentTarget.style.background = C.blue)}
+            >
+              <RefreshCw style={{ width: 12, height: 12 }} />
+              Retry
+            </button>
+          </div>
+        ) : (
+          <span style={{ color: C.textMuted, fontSize: 13 }}>Preparing the repository workspace…</span>
+        )}
       </div>
     );
   }
 
   const diffContent = diff ? (diff.unstaged || diff.staged) : '';
+
+  const commitDisabled = isBusy || !commitMessage.trim() || stagedFiles.length === 0;
+  // A greyed-out button with no explanation reads as broken, so say what is missing.
+  // Push is the only git action that needs GitHub write access; every other
+  // action runs inside the workspace clone.
+  const pushAction = canPush
+    ? {
+        icon: <Upload style={{ width: 13, height: 13 }} />,
+        label: 'Push',
+        title: 'Push to GitHub',
+        onClick: () => void runAction(() => request(`/workspace/${workspaceSessionId}/git/push`, { method: 'POST' }, 'Push failed'), 'Pushed changes'),
+        disabled: isBusy,
+      }
+    : {
+        icon: <Lock style={{ width: 13, height: 13 }} />,
+        label: 'Push',
+        title: 'Push to GitHub — asks GitHub for write access first',
+        onClick: () => onRequestWriteAccess?.(),
+        disabled: isBusy,
+      };
+
+  const commitBlockedReason = !commitMessage.trim()
+    ? 'Write a commit message to enable Commit'
+    : stagedFiles.length === 0
+      ? 'Stage at least one file to enable Commit'
+      : null;
 
   return (
     <div style={{ background: C.bg, height: '100%', display: 'flex', flexDirection: 'column', color: C.text, overflow: 'hidden' }}>
@@ -442,27 +548,34 @@ const GitPanel: React.FC<GitPanelProps> = ({
             </span>
           </div>
 
-          {/* Action icons */}
+          {/* Action buttons */}
           <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
             {([
-              { icon: <RefreshCw style={{ width: 13, height: 13 }} className={isRefreshing ? 'animate-spin' : ''} />, title: 'Refresh', onClick: () => void fetchStatus(), disabled: isRefreshing },
-              { icon: <Download style={{ width: 13, height: 13 }} />, title: 'Pull', onClick: () => void runAction(() => request(`/workspace/${workspaceSessionId}/git/pull`, { method: 'POST' }, 'Pull failed'), 'Pulled latest changes'), disabled: isBusy },
-              { icon: <Upload style={{ width: 13, height: 13 }} />,   title: 'Push', onClick: () => void runAction(() => request(`/workspace/${workspaceSessionId}/git/push`, { method: 'POST' }, 'Push failed'), 'Pushed changes'),       disabled: isBusy },
-            ] as const).map(({ icon, title, onClick, disabled }, idx) => (
+              { icon: <RefreshCw style={{ width: 13, height: 13 }} className={isRefreshing ? 'animate-spin' : ''} />, label: '', title: 'Reload the list of changed files', onClick: () => void fetchStatus(), disabled: isRefreshing },
+              { icon: <Download style={{ width: 13, height: 13 }} />, label: 'Pull', title: 'Pull from GitHub', onClick: () => void runAction(() => request(`/workspace/${workspaceSessionId}/git/pull`, { method: 'POST' }, 'Pull failed'), 'Pulled latest changes'), disabled: isBusy },
+              pushAction,
+            ] as const).map(({ icon, label, title, onClick, disabled }, idx) => (
               <button
                 key={idx}
+                type="button"
                 onClick={onClick}
                 disabled={disabled}
                 title={title}
+                aria-label={title}
                 style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 5,
                   background: 'none', border: 'none', borderRadius: 7, padding: 6,
-                  color: C.textMuted, cursor: 'pointer', transition: 'background 0.15s, color 0.15s',
+                  fontSize: 11, fontWeight: 600, color: C.textMuted,
+                  cursor: disabled ? 'not-allowed' : 'pointer',
+                  transition: 'background 0.15s, color 0.15s',
                   opacity: disabled ? 0.45 : 1,
                 }}
                 onMouseEnter={e => { if (!disabled) { e.currentTarget.style.background = C.bg; e.currentTarget.style.color = C.text; } }}
                 onMouseLeave={e => { e.currentTarget.style.background = 'none'; e.currentTarget.style.color = C.textMuted; }}
               >
                 {icon}
+                {/* The icons alone are ambiguous, so the names appear once there is room for them. */}
+                {label && <span className="hidden lg:inline">{label}</span>}
               </button>
             ))}
           </div>
@@ -522,30 +635,42 @@ const GitPanel: React.FC<GitPanelProps> = ({
             </button>
           ))}
 
-          <button
-            onClick={() => void runAction(async () => {
-              const r = await request<{ commitSha: string }>(
-                `/workspace/${workspaceSessionId}/git/commit`,
-                { method: 'POST', body: JSON.stringify({ message: commitMessage }) },
-                'Failed to commit'
-              );
-              setCommitMessage('');
-              return r;
-            }, 'Commit created')}
-            disabled={isBusy || !commitMessage.trim() || stagedFiles.length === 0}
-            style={{
-              marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 5,
-              fontSize: 11, fontWeight: 700, padding: '4px 14px', borderRadius: 20,
-              border: 'none', background: C.blue, color: '#fff',
-              cursor: (isBusy || !commitMessage.trim() || stagedFiles.length === 0) ? 'not-allowed' : 'pointer',
-              opacity: (isBusy || !commitMessage.trim() || stagedFiles.length === 0) ? 0.45 : 1,
-              transition: 'background 0.15s',
-            }}
-            onMouseEnter={e => { if (!e.currentTarget.disabled) e.currentTarget.style.background = C.blueHover; }}
-            onMouseLeave={e => { e.currentTarget.style.background = C.blue; }}
-          >
-            <GitCommit style={{ width: 12, height: 12 }} /> Commit
-          </button>
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            {commitBlockedReason && (
+              <span
+                id="git-commit-hint"
+                style={{ fontSize: 11, color: C.textFaint, lineHeight: 1.4, textAlign: 'right' }}
+              >
+                {commitBlockedReason}
+              </span>
+            )}
+
+            <button
+              onClick={() => void runAction(async () => {
+                const r = await request<{ commitSha: string }>(
+                  `/workspace/${workspaceSessionId}/git/commit`,
+                  { method: 'POST', body: JSON.stringify({ message: commitMessage }) },
+                  'Failed to commit'
+                );
+                setCommitMessage('');
+                return r;
+              }, 'Commit created')}
+              disabled={commitDisabled}
+              aria-describedby={commitBlockedReason ? 'git-commit-hint' : undefined}
+              style={{
+                flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 5,
+                fontSize: 11, fontWeight: 700, padding: '4px 14px', borderRadius: 20,
+                border: 'none', background: C.blue, color: '#fff',
+                cursor: commitDisabled ? 'not-allowed' : 'pointer',
+                opacity: commitDisabled ? 0.45 : 1,
+                transition: 'background 0.15s',
+              }}
+              onMouseEnter={e => { if (!e.currentTarget.disabled) e.currentTarget.style.background = C.blueHover; }}
+              onMouseLeave={e => { e.currentTarget.style.background = C.blue; }}
+            >
+              <GitCommit style={{ width: 12, height: 12 }} /> Commit
+            </button>
+          </div>
         </div>
       </div>
 
