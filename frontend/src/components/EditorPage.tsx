@@ -86,6 +86,8 @@ import { usePdfExport } from '../hooks/usePdfExport';
 import { useTeamSession } from '../hooks/useTeamSession';
 import { summarizeUnsavedTabs, type TabChangeSummary } from '../utils/editorDiff';
 import { isPreTeXtFile } from '../utils/pretexPreview';
+import { explainXmlError } from '../utils/xmlErrorExplainer';
+import { GOTO_SOURCE_MESSAGE, HIGHLIGHT_LINE_MESSAGE } from '../utils/wasmCompiler';
 import { isMathValidatableFile, validateMathInBuffer } from '../utils/mathValidator';
 import { isPtxFile, validatePtxBuffer } from '../utils/pretexValidator';
 import {
@@ -99,7 +101,7 @@ import {
   type DraftSaveState,
 } from '../utils/draftSaveService';
 import type { PaletteCommand } from '../utils/commandPalette';
-import { PTX_SNIPPETS, indentSnippet, leadingWhitespace } from '../utils/ptxSnippets';
+import { PTX_SNIPPETS, indentSnippet, leadingWhitespace, withUniqueIds, firstFillPoint } from '../utils/ptxSnippets';
 import { findTagAtPosition, getTagDoc, formatTagDocMarkdown } from '../utils/ptxHoverDocs';
 import {
   isSpellCheckableFile,
@@ -933,6 +935,49 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     return workspaceInitPromiseRef.current;
   };
 
+  /**
+   * Reports a draft-render failure in the author's terms and, when the mistake
+   * is mechanical (a stray "&", an unclosed tag), offers to repair it in place.
+   */
+  const reportDraftError = (error: unknown, xml: string, fallbackTitle: string) => {
+    const raw = error instanceof Error ? error.message : String(error);
+    if (!/^XML Parse Error/i.test(raw)) {
+      setWorkspaceNotice({
+        tone: 'error',
+        title: fallbackTitle,
+        advice: 'The in-browser renderer stopped on this file. Use Cloud build for the full server build, or fix the problem it reports.',
+        details: raw,
+        actionLabel: 'Build Preview',
+        actionType: 'retry-build',
+      });
+      return;
+    }
+    const explanation = explainXmlError(raw, xml);
+    const fix = explanation.fix;
+    setWorkspaceNotice({
+      tone: 'error',
+      title: explanation.title,
+      advice: explanation.advice,
+      details: raw,
+      actionLabel: fix?.label,
+      action: fix
+        ? () => {
+            const editorInstance = editorRef.current;
+            const model = editorInstance?.getModel?.();
+            if (!editorInstance || !model) return;
+            editorInstance.executeEdits('xml-quick-fix', [
+              { range: model.getFullModelRange(), text: fix.apply(model.getValue()) },
+            ]);
+            setWorkspaceNotice(null);
+            editorInstance.focus();
+          }
+        : undefined,
+    });
+    if (explanation.line) {
+      editorRef.current?.revealLineInCenterIfOutsideViewport?.(explanation.line);
+    }
+  };
+
   const showNoticeFromError = (
     error: unknown,
     fallbackMessage: string,
@@ -1011,6 +1056,30 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     }
   };
 
+  /** Tells the in-browser preview which source line the cursor is on. */
+  const postHighlightToPreview = (line: number) => {
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[data-testid="preview-frame"]');
+    frame?.contentWindow?.postMessage({ type: HIGHLIGHT_LINE_MESSAGE, line }, '*');
+  };
+
+  // Clicking a block in the in-browser preview jumps the editor to its source.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; line?: number } | null;
+      if (!data || data.type !== GOTO_SOURCE_MESSAGE || typeof data.line !== 'number') return;
+      // Only the preview frame may drive the editor.
+      const frame = document.querySelector<HTMLIFrameElement>('iframe[data-testid="preview-frame"]');
+      if (!frame || event.source !== frame.contentWindow) return;
+      const editorInstance = editorRef.current;
+      if (!editorInstance) return;
+      editorInstance.revealLineInCenter(data.line);
+      editorInstance.setPosition({ lineNumber: data.line, column: 1 });
+      editorInstance.focus();
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
   const handleEditorDidMount = (editor: editor.IStandaloneCodeEditor, monaco: typeof Monaco) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
@@ -1063,6 +1132,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
 
     editor.onDidChangeCursorPosition((event) => {
       setSelectedReviewLine(event.position.lineNumber);
+      postHighlightToPreview(event.position.lineNumber);
     });
 
     // Cmd/Ctrl+K while the editor has focus. Registered here as well as on
@@ -1339,14 +1409,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
         } catch (error) {
           console.error('[WASM] Auto-compile failed:', error);
           if (!cancelled) {
-            setWorkspaceNotice({
-              tone: 'error',
-              title: 'Could not render the preview',
-              advice: 'The in-browser renderer stopped on this file. Try Build Preview to use the full server build, or fix the problem it reports.',
-              details: error instanceof Error ? error.message : String(error),
-              actionLabel: 'Build Preview',
-              actionType: 'retry-build',
-            });
+            reportDraftError(error, tab.content, 'Could not render the preview');
           }
         }
       };
@@ -2114,7 +2177,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     if (!selection || !model) return;
 
     const currentLine = model.getLineContent(selection.startLineNumber);
-    const body = indentSnippet(snippet.body, leadingWhitespace(currentLine));
+    const body = indentSnippet(withUniqueIds(snippet.body, model.getValue()), leadingWhitespace(currentLine));
 
     const range = new monacoRuntime.Range(
       selection.startLineNumber,
@@ -2126,6 +2189,14 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     editor.executeEdits('snippet', [
       { range, text: body, forceMoveMarkers: true },
     ]);
+
+    // Leave the cursor where the author types next, not after the block.
+    const fill = firstFillPoint(body);
+    const indentWidth = fill.line === 0 ? 0 : leadingWhitespace(currentLine).length;
+    editor.setPosition({
+      lineNumber: selection.startLineNumber + fill.line,
+      column: (fill.line === 0 ? selection.startColumn : 1) + indentWidth + fill.column,
+    });
     editor.focus();
   };
 
@@ -2781,12 +2852,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
           // Without this the pane kept the previous page and the author had no
           // way to tell that the new engine had rejected the file.
           console.error('[WASM] Switch compile failed:', err);
-          setWorkspaceNotice({
-            tone: 'error',
-            title: 'The in-browser renderer stopped on this file',
-            advice: 'Fix the problem it reports, or switch the engine back to "On server" for the full build.',
-            details: err instanceof Error ? err.message : String(err),
-          });
+          reportDraftError(err, activeTab.content, 'The in-browser renderer stopped on this file');
         } finally {
           setCompiling(false);
         }
@@ -2809,13 +2875,8 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
           setSrcDocContent(html);
           setCompilationModeState('repository');
         } catch (err) {
-          const errorMsg = err instanceof Error ? err.message : String(err);
           console.error('[WASM] Compilation failed:', err);
-          setWorkspaceNotice({
-            tone: 'error',
-            title: 'WASM Compiler Error',
-            advice: errorMsg || 'WASM Compilation failed',
-          });
+          reportDraftError(err, activeTab.content, 'The in-browser renderer stopped on this file');
         } finally {
           setCompiling(false);
         }
@@ -3637,6 +3698,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
             closeTab={closeTab}
             closeOtherTabs={closeOtherTabs}
             closeAllTabs={closeAllTabs}
+            onInsertBlock={activeTab && isPreTeXtFile(activeTab.name) ? insertSnippet : undefined}
           />
 
           <div className="editor-workspace-split flex-1 flex overflow-hidden">

@@ -25,3 +25,5 @@ dist-ssr
 
 # Hunspell dictionary copied from dictionary-en by scripts/copy-dictionary.js
 public/dictionaries/
+# KaTeX copied from node_modules by scripts/copy-katex.js
+public/vendor/katex/

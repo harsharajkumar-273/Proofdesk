@@ -1,6 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { compilePretextXmlWasm, pythonCompilerScript } from './wasmCompiler';
+import {
+  compilePretextXmlWasm,
+  compilePretextXmlWasmDetailed,
+  buildUnsupportedBanner,
+  GOTO_SOURCE_MESSAGE,
+  HIGHLIGHT_LINE_MESSAGE,
+  pythonCompilerScript,
+} from './wasmCompiler';
 import { loadPyodideRuntime } from './pyodideLoader';
 
 // Mock pyodide load runtime function
@@ -59,8 +66,9 @@ describe('WebAssembly PreTeXt Compiler Runtime', () => {
     expect(loadPyodideRuntime).toHaveBeenCalled();
     expect(mockPyodide.runPython).toHaveBeenCalledWith('pretext_to_html(xml_to_compile)');
     expect(html).toContain('Simple XML Content');
-    expect(html).toContain('katex.min.css');
-    expect(html).toContain('tailwindcss.com');
+    expect(html).toContain('/vendor/katex/katex.min.css');
+    // Nothing may be fetched from a third-party CDN: the draft must work offline.
+    expect(html).not.toMatch(/https?:\/\/(cdn\.|unpkg|cdnjs)/);
   });
 
   it('compiles theorem elements correctly', async () => {
@@ -307,5 +315,53 @@ describe('PreTeXt compiler attribute escaping (issue #99)', () => {
       expect(pythonCompilerScript).toContain("<img src='{source}'");
       expect(pythonCompilerScript).toContain("<a href='#{ref}'");
     });
+  });
+});
+
+describe('WASM preview: trust, offline and click-to-source', () => {
+  let mockGlobals: Record<string, any> = {};
+  const makePyodide = (unsupportedJson: string) => ({
+    runPython: vi.fn((script: string) => {
+      if (script === 'pretext_to_html(xml_to_compile)') return "<p data-src-line='3'>Hi</p>";
+      if (script.includes('LAST_UNSUPPORTED')) return unsupportedJson;
+      return '';
+    }),
+    globals: { set: vi.fn((k: string, v: unknown) => { mockGlobals[k] = v; }), get: vi.fn() },
+  });
+
+  beforeEach(() => { mockGlobals = {}; });
+
+  it('puts a banner naming unsupported elements at the top of the page', async () => {
+    vi.mocked(loadPyodideRuntime).mockResolvedValue(makePyodide('[{"tag":"video","line":8,"count":2}]'));
+    const { html, unsupported } = await compilePretextXmlWasmDetailed('<pretext/>');
+    expect(unsupported).toEqual([{ tag: 'video', line: 8, count: 2 }]);
+    expect(html).toContain('data-proofdesk-draft-banner');
+    expect(html).toContain('&lt;video&gt;');
+    expect(html).toContain('line 8, 2 times');
+    expect(html.indexOf('data-proofdesk-draft-banner')).toBeLessThan(html.indexOf("data-src-line='3'"));
+  });
+
+  it('shows no banner when everything was drawn', async () => {
+    vi.mocked(loadPyodideRuntime).mockResolvedValue(makePyodide('[]'));
+    const { html } = await compilePretextXmlWasmDetailed('<pretext/>');
+    expect(html).not.toContain('data-proofdesk-draft-banner');
+  });
+
+  it('escapes element names in the banner', () => {
+    const banner = buildUnsupportedBanner([{ tag: '<img src=x>', line: 1, count: 1 }]);
+    expect(banner).not.toContain('<img src=x>');
+  });
+
+  it('wires click-to-source and cursor highlight into the page', async () => {
+    vi.mocked(loadPyodideRuntime).mockResolvedValue(makePyodide('[]'));
+    const html = await compilePretextXmlWasm('<pretext/>');
+    expect(html).toContain(GOTO_SOURCE_MESSAGE);
+    expect(html).toContain(HIGHLIGHT_LINE_MESSAGE);
+  });
+
+  it('survives a runtime that cannot report unsupported elements', async () => {
+    vi.mocked(loadPyodideRuntime).mockResolvedValue(makePyodide('not json'));
+    const { unsupported } = await compilePretextXmlWasmDetailed('<pretext/>');
+    expect(unsupported).toEqual([]);
   });
 });

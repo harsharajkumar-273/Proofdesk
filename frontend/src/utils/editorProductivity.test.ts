@@ -10,6 +10,8 @@ import {
   getSnippet,
   indentSnippet,
   leadingWhitespace,
+  withUniqueIds,
+  firstFillPoint,
 } from './ptxSnippets';
 import {
   getTagDoc,
@@ -305,5 +307,35 @@ describe('formatTagDocMarkdown', () => {
   it('closes the code fence it opens', () => {
     const md = formatTagDocMarkdown(getTagDoc('proof')!);
     expect(md.match(/```/g)).toHaveLength(2);
+  });
+});
+
+describe('withUniqueIds', () => {
+  it('numbers an empty id prefix', () => {
+    expect(withUniqueIds('<theorem xml:id="thm-">', '<book/>')).toBe('<theorem xml:id="thm-1">');
+  });
+
+  it('skips ids already used anywhere in the document', () => {
+    const doc = '<theorem xml:id="thm-1"/><theorem xml:id="thm-2"/>';
+    expect(withUniqueIds('<theorem xml:id="thm-">', doc)).toBe('<theorem xml:id="thm-3">');
+  });
+
+  it('gives two blocks inserted together different ids', () => {
+    const out = withUniqueIds('<a xml:id="x-"/><b xml:id="x-"/>', '');
+    expect(out).toBe('<a xml:id="x-1"/><b xml:id="x-2"/>');
+  });
+
+  it('leaves ids the author already finished alone', () => {
+    expect(withUniqueIds('<p xml:id="intro">', '')).toBe('<p xml:id="intro">');
+  });
+});
+
+describe('firstFillPoint', () => {
+  it('points inside the first empty element', () => {
+    expect(firstFillPoint('<theorem>\n  <title></title>\n</theorem>')).toEqual({ line: 1, column: 9 });
+  });
+
+  it('falls back to the start when nothing is empty', () => {
+    expect(firstFillPoint('<p>x</p>')).toEqual({ line: 0, column: 0 });
   });
 });
