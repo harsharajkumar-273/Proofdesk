@@ -4,9 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "predev": "node scripts/copy-dictionary.js",
+    "predev": "node scripts/copy-dictionary.js && node scripts/copy-katex.js",
     "dev": "vite",
-    "prebuild": "node scripts/copy-dictionary.js",
+    "prebuild": "node scripts/copy-dictionary.js && node scripts/copy-katex.js",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",

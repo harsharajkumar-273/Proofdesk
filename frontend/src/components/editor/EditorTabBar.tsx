@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FileCode, X, MoreHorizontal, MousePointer2 } from 'lucide-react';
+import BlockInsertMenu from './BlockInsertMenu';
 
 interface TabLike {
   id: string;
@@ -16,6 +17,8 @@ interface EditorTabBarProps {
   closeTab: (id: string) => void;
   closeOtherTabs: (id: string) => void;
   closeAllTabs: () => void;
+  /** Inserts a PreTeXt block at the cursor. The menu shows only when this is given. */
+  onInsertBlock?: (snippetId: string) => void;
 }
 
 const EditorTabBar: React.FC<EditorTabBarProps> = ({
@@ -25,6 +28,7 @@ const EditorTabBar: React.FC<EditorTabBarProps> = ({
   closeTab,
   closeOtherTabs,
   closeAllTabs,
+  onInsertBlock,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
@@ -111,6 +115,7 @@ const EditorTabBar: React.FC<EditorTabBarProps> = ({
 
       {tabs.length > 0 && (
         <div className="flex items-center gap-1 px-2 border-l border-zinc-200 dark:border-zinc-800 h-full">
+          {onInsertBlock && <BlockInsertMenu onInsert={onInsertBlock} />}
           <div className="relative" ref={menuContainerRef}>
             <button
               ref={menuButtonRef}

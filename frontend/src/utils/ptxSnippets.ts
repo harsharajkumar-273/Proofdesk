@@ -167,3 +167,39 @@ export const leadingWhitespace = (line: string): string => {
 /** Looks a snippet up by id. */
 export const getSnippet = (id: string): PtxSnippet | undefined =>
   PTX_SNIPPETS.find((snippet) => snippet.id === id);
+
+/**
+ * Gives every empty `xml:id` prefix in a snippet a number no other element in
+ * the document uses.
+ *
+ * Snippets ship with ids like `thm-` that the author is meant to finish. A
+ * forgotten one is a blank-looking id; two inserted blocks that share one is a
+ * duplicate id, which breaks cross-references. Numbering them at insertion
+ * removes both mistakes.
+ */
+export const withUniqueIds = (body: string, documentText: string): string => {
+  const taken = new Set<string>();
+  for (const match of documentText.matchAll(/\bxml:id\s*=\s*["']([^"']+)["']/g)) taken.add(match[1]);
+
+  return body.replace(/xml:id="([a-z][\w]*-)"/g, (_whole, prefix: string) => {
+    let n = 1;
+    while (taken.has(`${prefix}${n}`)) n += 1;
+    const id = `${prefix}${n}`;
+    taken.add(id);
+    return `xml:id="${id}"`;
+  });
+};
+
+/**
+ * Where the author should start typing in an inserted block: inside the first
+ * empty element (`<title></title>`, `<p></p>`). Returned relative to the start
+ * of the block, as a zero-based line and column.
+ */
+export const firstFillPoint = (body: string): { line: number; column: number } => {
+  const lines = body.split('\n');
+  for (let line = 0; line < lines.length; line += 1) {
+    const at = lines[line].indexOf('></');
+    if (at !== -1) return { line, column: at + 1 };
+  }
+  return { line: 0, column: 0 };
+};

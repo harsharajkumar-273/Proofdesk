@@ -449,6 +449,40 @@ describe('active backend routes', () => {
     assert.ok(response.body.sessionId);
   });
 
+  it('serves the book index and validates the section a build is focused on', async () => {
+    const init = await request(app)
+      .post('/build/init')
+      .set('Authorization', 'Bearer local-test')
+      .send({ owner: 'demo', repo: 'course-demo' });
+    const sessionId = init.body.sessionId;
+
+    const unauthenticated = await request(app).get(`/build/index/${sessionId}`);
+    assert.equal(unauthenticated.status, 401);
+
+    const index = await request(app)
+      .get(`/build/index/${sessionId}`)
+      .set('Authorization', 'Bearer local-test');
+    assert.equal(index.status, 200);
+    assert.ok(Array.isArray(index.body.sections));
+    assert.ok(Array.isArray(index.body.unresolvedRefs));
+    assert.equal(typeof index.body.build.bookFresh, 'boolean');
+
+    const missing = await request(app).get('/build/index/not-a-session').set('Authorization', 'Bearer local-test');
+    assert.ok([400, 404].includes(missing.status), 'an unknown session is refused');
+
+    const malformed = await request(app)
+      .post(`/build/focus/${sessionId}`)
+      .set('Authorization', 'Bearer local-test')
+      .send({ xmlId: 'x; rm -rf /' });
+    assert.equal(malformed.status, 400, 'a section id is never passed on unchecked');
+
+    const unknown = await request(app)
+      .post(`/build/focus/${sessionId}`)
+      .set('Authorization', 'Bearer local-test')
+      .send({ xmlId: 'no-such-section' });
+    assert.equal(unknown.status, 404);
+  });
+
   it('audits the built book and returns findings with source locations', async () => {
     const response = await request(app)
       .get(`/preview/${previewSessionId}/demo.html`);

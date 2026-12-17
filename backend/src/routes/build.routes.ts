@@ -21,6 +21,8 @@ import {
   shareBuild,
   cleanupBuild,
   cancelBuild,
+  getBookIndex,
+  focusSection,
   getAccessibilityReport,
   prewarmBuild,
   getBuildCacheStatus,
@@ -55,6 +57,8 @@ export default function createBuildRouter(): Router {
   // Sharing, cleanup, prewarming, caching
   router.post('/build/share/:sessionId', requireAccessToken, checkWorkspaceOwner, shareBuild);
   router.post('/build/cleanup', requireAccessToken, cleanupBuild);
+  router.get('/build/index/:sessionId', requireAccessToken, checkWorkspaceOwner, getBookIndex);
+  router.post('/build/focus/:sessionId', requireAccessToken, checkWorkspaceOwner, focusSection);
   router.post('/build/cancel/:sessionId', requireAccessToken, checkWorkspaceOwner, cancelBuild);
   // The built book, checked against WCAG 2.1 AA and traced back to source lines.
   router.get('/build/a11y/:sessionId', requireAccessToken, checkWorkspaceOwner, getAccessibilityReport);

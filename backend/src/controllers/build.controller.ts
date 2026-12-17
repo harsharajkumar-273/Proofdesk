@@ -9,6 +9,8 @@ import { createShareToken, getShareToken } from '../services/shareTokenStore.js'
 import { listPreviewSnapshots, readPreviewSnapshotHtml } from '../services/previewHistoryService.js';
 import { injectLatestPreTeXtLayoutFix } from '../services/previewTransformService.js';
 import { auditBuiltOutput } from '../services/accessibilityAuditService.js';
+import { buildBookIndex, findSection } from '../services/bookIndexService.js';
+import { BuildScheduler } from '../services/buildScheduler.js';
 import { buildFailurePayload } from '../utils/buildDiagnostics.js';
 import { createRateLimiter } from '../utils/rateLimiter.js';
 import { canAccessBuildSession } from '../middleware/auth.js';
@@ -186,6 +188,7 @@ export const updateBuildFile = async (req: Request, res: Response): Promise<any>
   try {
     const xmlId = sectionXmlId && /^[a-zA-Z0-9_-]+$/.test(sectionXmlId) ? sectionXmlId : null;
     console.log(`Updating file ${filePath} and rebuilding${xmlId ? ` (section: ${xmlId})` : ''}`);
+    buildScheduler.markStale(sessionId);
     const result = await buildExecutor.updateFile(sessionId, filePath, content, xmlId, res.locals.traceParent);
     res.json(result);
   } catch (error: any) {
@@ -431,6 +434,107 @@ export const getAccessibilityReport = async (req: Request, res: Response): Promi
       repoPath: session.repoPath,
     });
     res.json({ ...report, sessionId });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+/** Runs a build to completion, whether it finishes at once or streams in the background. */
+const runBuildToCompletion = async (sessionId: string, xmlId: string | null): Promise<boolean> => {
+  const immediate = await buildExecutor.startBuild(sessionId, { xmlId });
+  if (immediate) return immediate.success !== false;
+  const pending = buildExecutor.buildPromises.get(sessionId);
+  const result = pending ? await pending : null;
+  return Boolean(result?.success);
+};
+
+/**
+ * Builds what the author is looking at first, then the rest of the book. See
+ * buildScheduler.ts for why the two cannot run side by side.
+ */
+export const buildScheduler = new BuildScheduler({
+  runSection: (sessionId, xmlId) => runBuildToCompletion(sessionId, xmlId),
+  runBook: (sessionId) => runBuildToCompletion(sessionId, null),
+  cancel: async (sessionId) => {
+    await buildExecutor.cancelBuild(sessionId);
+  },
+});
+
+/**
+ * The book's structure, read without building anything, with each section's
+ * build state. The editor uses it for the section list and to show which pages
+ * are current.
+ */
+export const getBookIndex = async (req: Request, res: Response): Promise<any> => {
+  const { sessionId } = req.params as any;
+  if (!/^[0-9a-f]{16}$/.test(sessionId)) {
+    return res.status(400).json({ error: 'Invalid session ID' });
+  }
+  const session = buildExecutor.getSession(sessionId);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  try {
+    const index = await buildBookIndex(session.repoPath);
+    const status = buildScheduler.status(sessionId);
+    const fresh = new Set(status.freshSections);
+    const sections = index.sections.map((section) => ({
+      id: section.id,
+      kind: section.kind,
+      number: section.number,
+      title: section.title,
+      file: section.file,
+      line: section.line,
+      parentId: section.parentId,
+      state:
+        status.phase === 'section' && status.xmlId === section.id
+          ? 'building'
+          : status.bookFresh || (section.id && fresh.has(section.id))
+            ? 'fresh'
+            : 'stale',
+    }));
+    res.json({
+      root: index.root,
+      sections,
+      duplicateIds: index.duplicateIds,
+      unresolvedRefs: index.unresolvedRefs,
+      build: { phase: status.phase, bookFresh: status.bookFresh },
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+/**
+ * The author moved to another section. Starts building it, then the whole book,
+ * in the background; the answer is immediate and the editor follows progress
+ * through the usual build log stream.
+ */
+export const focusSection = async (req: Request, res: Response): Promise<any> => {
+  const { sessionId } = req.params as any;
+  if (!/^[0-9a-f]{16}$/.test(sessionId)) {
+    return res.status(400).json({ error: 'Invalid session ID' });
+  }
+  const session = buildExecutor.getSession(sessionId);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  const xmlId = typeof req.body?.xmlId === 'string' ? req.body.xmlId : null;
+  if (xmlId !== null && !/^[a-zA-Z0-9_-]+$/.test(xmlId)) {
+    return res.status(400).json({ error: 'Invalid section id' });
+  }
+
+  try {
+    // Only a section that exists in the book is built: the id is not passed to
+    // the build container unchecked.
+    if (xmlId !== null) {
+      const index = await buildBookIndex(session.repoPath);
+      if (!findSection(index, xmlId)) {
+        return res.status(404).json({ error: `No section with xml:id "${xmlId}"` });
+      }
+    }
+    void buildScheduler.focus(sessionId, xmlId).catch((error: any) => {
+      console.error(`Focus build failed for ${sessionId}:`, error.message);
+    });
+    res.status(202).json(buildScheduler.status(sessionId));
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
