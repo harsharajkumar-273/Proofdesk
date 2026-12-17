@@ -11,11 +11,13 @@ const setViewportWidth = (width: number) => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width });
 };
 
-const mouseDown = (clientX: number) =>
-  ({ clientX, preventDefault: () => undefined }) as unknown as React.MouseEvent;
+const pointerDown = (clientX: number) =>
+  ({ clientX, preventDefault: () => undefined }) as unknown as React.PointerEvent;
 
-const moveMouse = (clientX: number) => document.dispatchEvent(new MouseEvent('mousemove', { clientX }));
-const releaseMouse = () => document.dispatchEvent(new MouseEvent('mouseup'));
+// Pointer events, so a finger and a pen drag the handles as well as a mouse.
+const movePointer = (clientX: number) => window.dispatchEvent(new PointerEvent('pointermove', { clientX }));
+const releasePointer = () => window.dispatchEvent(new PointerEvent('pointerup'));
+const cancelPointer = () => window.dispatchEvent(new PointerEvent('pointercancel'));
 
 describe('clamping helpers', () => {
   it('keeps the sidebar between 200px and 500px', () => {
@@ -36,7 +38,7 @@ describe('useEditorLayout', () => {
     localStorage.clear();
     setViewportWidth(1280);
   });
-  afterEach(() => releaseMouse());
+  afterEach(() => releasePointer());
 
   it('opens the sidebar on desktop and closes it on compact viewports', () => {
     const desktop = renderHook(() => useEditorLayout());
@@ -68,21 +70,42 @@ describe('useEditorLayout', () => {
     expect(renderHook(() => useEditorLayout()).result.current.splitView).toBe(false);
   });
 
-  it('resizes the sidebar by dragging and stops on mouseup', () => {
+  it('resizes the sidebar by dragging and stops when the pointer is released', () => {
     const { result } = renderHook(() => useEditorLayout());
-    act(() => result.current.handleSidebarResizeStart(mouseDown(100)));
-    act(() => moveMouse(160));
+    act(() => result.current.handleSidebarResizeStart(pointerDown(100)));
+    act(() => movePointer(160));
     expect(result.current.sidebarWidth).toBe(340);
-    act(() => releaseMouse());
-    act(() => moveMouse(400));
+    act(() => releasePointer());
+    act(() => movePointer(400));
     expect(result.current.sidebarWidth).toBe(340);
+  });
+
+  it('stops dragging when the pointer is cancelled, as a lost touch is reported', () => {
+    const { result } = renderHook(() => useEditorLayout());
+    act(() => result.current.handleSidebarResizeStart(pointerDown(100)));
+    act(() => movePointer(140));
+    expect(result.current.sidebarWidth).toBe(320);
+    act(() => cancelPointer());
+    act(() => movePointer(500));
+    expect(result.current.sidebarWidth).toBe(320);
   });
 
   it('resizes the editor/preview split relative to the available width', () => {
     const { result } = renderHook(() => useEditorLayout());
     // container = 1280 - (280 + 12) = 988px; a 98.8px drag is +10%
-    act(() => result.current.handleEditorResizeStart(mouseDown(500)));
-    act(() => moveMouse(598.8));
+    act(() => result.current.handleEditorResizeStart(pointerDown(500)));
+    act(() => movePointer(598.8));
     expect(result.current.editorWidth).toBeCloseTo(70, 1);
+  });
+
+  it('resizes both panes from the keyboard, so the split works without a mouse', () => {
+    const { result } = renderHook(() => useEditorLayout());
+    const right = { key: 'ArrowRight', preventDefault: () => undefined } as unknown as React.KeyboardEvent;
+
+    act(() => result.current.handleSidebarResizeKeyDown(right));
+    expect(result.current.sidebarWidth).toBe(296);
+
+    act(() => result.current.handleEditorResizeKeyDown(right));
+    expect(result.current.editorWidth).toBeGreaterThan(60);
   });
 });

@@ -65,7 +65,7 @@ const DemoPage: React.FC = () => {
         <div className="h-4 w-px bg-zinc-700 flex-shrink-0" />
 
         <span className="text-xs text-zinc-400 truncate">
-          Demo · Interactive Linear Algebra textbook (read-only)
+          Demo · prebuilt textbook, read-only · no account, no GitHub access
         </span>
 
         <div className="ml-auto flex items-center gap-2 flex-shrink-0">
@@ -115,10 +115,11 @@ const DemoPage: React.FC = () => {
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-zinc-950 px-6 text-center">
             <RefreshCw className="w-8 h-8 text-indigo-400 animate-spin" />
             <div>
-              <p className="text-white font-semibold mb-1">Demo is building</p>
+              <p className="text-white font-semibold mb-1">The demo is still building</p>
               <p className="text-zinc-400 text-sm max-w-sm">
-                The first build of the ILA textbook takes about 15–20 minutes.
-                This page will update automatically when it's ready.
+                A full PreTeXt build of the textbook is running on the server. This
+                page checks again every 10 seconds and shows the book as soon as it
+                is ready — you do not need to reload.
               </p>
             </div>
             <a
@@ -134,8 +135,18 @@ const DemoPage: React.FC = () => {
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-zinc-950 px-6 text-center">
             <p className="text-white font-semibold mb-1">Demo unavailable</p>
             <p className="text-zinc-400 text-sm max-w-sm">
-              The demo could not be loaded right now. Sign in with GitHub to use the full workspace.
+              The demo could not be loaded right now. Nothing is wrong with your
+              account — this page does not use one.
             </p>
+            <button
+              onClick={() => {
+                setStatus('loading');
+                void fetchDemo();
+              }}
+              className="mt-2 flex items-center gap-2 px-5 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white text-sm font-semibold transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" /> Try again
+            </button>
             <a
               href={`${API_URL}/auth/github`}
               className="mt-2 flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors"

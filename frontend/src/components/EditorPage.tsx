@@ -1,4 +1,4 @@
-import React, { lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { loader } from '@monaco-editor/react';
 import {
@@ -20,6 +20,8 @@ import {
   ClipboardCheck,
   UploadCloud,
   History,
+  ShieldCheck,
+  X,
 } from 'lucide-react';
 import { applyHandshakeTheme } from '../themes/handshakeTheme';
 import '../themes/handshakeeditor.css';
@@ -38,8 +40,13 @@ import BuildLogPanel from './editor/BuildLogPanel';
 import EditorImportPane from './editor/EditorImportPane';
 import CommandPalette from './editor/CommandPalette';
 import { EditorHistoryPane } from './editor/EditorHistoryPane';
-import EditorGraphPane from './editor/EditorGraphPane';
 import EditorRepoTabBar, { type RepoTabEntry } from './editor/EditorRepoTabBar';
+import { useConfirmDialog } from './ConfirmDialog';
+
+// The graph pane is only opened on request, so it is loaded on demand instead
+// of on the way into the editor.
+const EditorGraphPane = lazy(() => import('./editor/EditorGraphPane'));
+import EditorAccessibilityPane from './editor/EditorAccessibilityPane';
 import {
   buildPreviewHref,
   getLanguageFromFilename,
@@ -183,6 +190,8 @@ interface BuildResponse {
   code?: string;
   advice?: string;
   details?: string;
+  /** Set when only one section was built rather than the whole book. */
+  xmlId?: string | null;
 }
 
 interface WorkspaceInitResponse {
@@ -245,6 +254,11 @@ interface WorkspaceNotice {
   details?: string;
   actionLabel?: string;
   actionType?: 'signin' | 'retry-build' | 'open-preview';
+  /**
+   * Runs the notice's action directly. Used when retrying needs the specific
+   * arguments of the thing that failed (e.g. reopening one folder).
+   */
+  action?: () => void;
 }
 
 interface WorkspaceSnapshot {
@@ -292,10 +306,18 @@ type EditorTestWindow = Window & {
   };
 };
 
+/** "chapter-1.xml and 2 more files have unsaved edits." — used in confirmations. */
+function describeUnsaved(tabs: Tab[]): string {
+  if (tabs.length === 0) return '';
+  if (tabs.length === 1) return `${tabs[0].name} has unsaved edits.`;
+  return `${tabs[0].name} and ${tabs.length - 1} other file${tabs.length === 2 ? '' : 's'} have unsaved edits.`;
+}
+
 const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const API_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:4000';
+  const { confirm, confirmDialog } = useConfirmDialog();
   
   const [repo, setRepo] = useState<Repository | null>(null);
   const [fileTree, setFileTree] = useState<FileNode[]>([]);
@@ -352,6 +374,9 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
   const livePreviewTimerRef = useRef<EditorTimer>(null);
   const buildInitPromiseRef = useRef<Promise<string | null> | null>(null);
   const latestEditTokenRef = useRef<number>(0);
+  // The retry loop that waits for a build already running on the server.
+  const buildWaitTimerRef = useRef<EditorTimer>(null);
+  const buildWaitAttemptRef = useRef<number>(0);
   const rebuildInFlightRef = useRef<boolean>(false);
   const queuedRebuildRef = useRef<QueuedRebuild | null>(null);
   const workspaceInitPromiseRef = useRef<Promise<WorkspaceInitResponse | null> | null>(null);
@@ -361,6 +386,8 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
   const collabSessionRef = useRef<MonacoYjsCollaborationSession | null>(null);
   const activeTabRef = useRef<Tab | null>(null);
   const handleEditorChangeRef = useRef<(value: string | undefined) => void>(() => {});
+  // Assigned further down; the global key handler runs before that in source order.
+  const openSaveReviewRef = useRef<() => void>(() => {});
   const compilationModeRef = useRef<'repository' | 'file'>('repository');
   const buildSessionIdRef = useRef<string | null>(buildSessionId);
   const previewUrlRef = useRef<string | null>(previewUrl);
@@ -383,20 +410,29 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     toggleSplitView,
     handleSidebarResizeStart,
     handleEditorResizeStart,
+    handleSidebarResizeKeyDown,
+    handleEditorResizeKeyDown,
   } = useEditorLayout();
   // 'graph' is a member because the render branch at the bottom of this file
   // compares against it. Without it that comparison is between types with no
   // overlap, which tsc -b reports as TS2367 and treats as an error — failing
   // `npm run build`, and with it the frontend stage of docker/Dockerfile.nginx.
-  const [activityBarTab, setActivityBarTab] = useState<'explorer' | 'search' | 'review' | 'git' | 'problems' | 'import' | 'debug' | 'extensions' | 'history' | 'graph'>('explorer');
+  const [activityBarTab, setActivityBarTab] = useState<'explorer' | 'search' | 'review' | 'git' | 'problems' | 'a11y' | 'import' | 'debug' | 'extensions' | 'history' | 'graph'>('explorer');
   const [profileDropdownOpen, setProfileDropdownOpen] = useState<boolean>(false);
   const [userData, setUserData] = useState<UserData | null>(null);
+  // `null` means "not asked yet", so a slow or failed session check never
+  // blocks Push. Only an explicit read-only answer gates it.
+  const [gitWriteAccess, setGitWriteAccess] = useState<boolean | null>(null);
   const [userRepos, setUserRepos] = useState<RepositorySearchResult[]>([]);
   const [showRepoSwitcher, setShowRepoSwitcher] = useState<boolean>(false);
   
   const [compilerRuntime, setCompilerRuntime] = useState<'docker' | 'wasm'>('wasm');
 
   const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
+  // Error count from the last accessibility check of the built book, for the rail badge.
+  const [a11ySummary, setA11ySummary] = useState<{ errors: number; warnings: number; pages: number } | null>(null);
+  /** Build session whose built book has already been checked, so it happens once per build. */
+  const a11yCheckedSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
@@ -413,6 +449,15 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
         e.preventDefault();
         setCommandPaletteOpen((open) => !open);
       }
+
+      // Authors reflexively press Ctrl/Cmd+S. Without this the browser offered
+      // to save the page and the author walked away believing the file was safe.
+      // Monaco swallows some keys when it has focus, so the same shortcut is
+      // also registered as an editor command in handleEditorDidMount.
+      if (modifierPressed && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        openSaveReviewRef.current();
+      }
     };
 
     window.addEventListener('keydown', handleGlobalKeyDown);
@@ -422,8 +467,24 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
   }, [toggleSplitView]);
 
   const [compilationMode, setCompilationMode] = useState<'repository' | 'file'>('repository');
-  const [autoCompile, setAutoCompile] = useState<boolean>(true);
+  // Off by default: with it on, every file the author opened started a server
+  // build, so browsing a repository queued builds the author never asked for
+  // and the editor felt busy for no visible reason. Switching tabs still
+  // renders a preview (see the GoLive effect), and the toggle in the explorer
+  // restores the old behaviour.
+  const [autoCompile, setAutoCompile] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // On a phone the sidebar is an overlay: Escape must get the author back to
+  // the code without hunting for the rail icon.
+  useEffect(() => {
+    if (!isCompactViewport || !sidebarOpen) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [isCompactViewport, sidebarOpen, setSidebarOpen]);
 
   const setCompilationModeState = (nextMode: 'repository' | 'file') => {
     compilationModeRef.current = nextMode;
@@ -496,23 +557,46 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     ];
   }, [buildErrors, buildExplainer.explanation]);
 
+  // Per-file validation results, keyed by path and invalidated by content.
+  // Validating every open buffer on every render meant a full KaTeX + tag scan
+  // of the whole workspace on each keystroke, which is what made typing in a
+  // long chapter feel sluggish.
+  const validationCacheRef = useRef<Map<string, { content: string; issues: Diagnostic[] }>>(new Map());
+
+  const validateTabDiagnostics = (tab: Tab): Diagnostic[] => {
+    const cached = validationCacheRef.current.get(tab.path);
+    if (cached && cached.content === tab.content) {
+      return cached.issues;
+    }
+
+    const issues: Diagnostic[] = [];
+    if (isMathValidatableFile(tab.path)) {
+      for (const issue of validateMathInBuffer(tab.content, tab.path)) {
+        issues.push({ filePath: tab.path, fileName: tab.name, ...issue });
+      }
+    }
+    if (isPtxFile(tab.path)) {
+      for (const issue of validatePtxBuffer(tab.content, tab.path)) {
+        issues.push({ filePath: tab.path, fileName: tab.name, ...issue });
+      }
+    }
+
+    validationCacheRef.current.set(tab.path, { content: tab.content, issues });
+    return issues;
+  };
+
+  // Deferred so that typing is never blocked by the diagnostics pass: React
+  // renders the keystroke first and recomputes problems at a lower priority.
+  const deferredTabs = useDeferredValue(tabs);
+
   const allDiagnostics = useMemo<Diagnostic[]>(() => {
     const result: Diagnostic[] = [];
-    for (const tab of tabs) {
-      if (isMathValidatableFile(tab.path)) {
-        for (const issue of validateMathInBuffer(tab.content, tab.path)) {
-          result.push({ filePath: tab.path, fileName: tab.name, ...issue });
-        }
-      }
-      if (isPtxFile(tab.path)) {
-        for (const issue of validatePtxBuffer(tab.content, tab.path)) {
-          result.push({ filePath: tab.path, fileName: tab.name, ...issue });
-        }
-      }
+    for (const tab of deferredTabs) {
+      result.push(...validateTabDiagnostics(tab));
     }
     // Build errors: match parsed errors against open tabs
     for (const err of buildDiagnostics) {
-      const tab = tabs.find(
+      const tab = deferredTabs.find(
         (t) => t.path === err.filePath || err.filePath.endsWith(t.name),
       );
       if (tab) result.push({ ...err, filePath: tab.path, fileName: tab.name });
@@ -522,7 +606,16 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     // recomputed synchronously here.
     result.push(...spellDiagnostics);
     return result;
-  }, [tabs, buildDiagnostics, spellDiagnostics]);
+  }, [deferredTabs, buildDiagnostics, spellDiagnostics]);
+
+  // Forgetting closed files keeps the cache from growing with every chapter the
+  // author reads during a session.
+  useEffect(() => {
+    const openPaths = new Set(tabs.map((tab) => tab.path));
+    for (const path of validationCacheRef.current.keys()) {
+      if (!openPaths.has(path)) validationCacheRef.current.delete(path);
+    }
+  }, [tabs]);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<typeof Monaco | null>(null);
   const reviewDecorationIdsRef = useRef<string[]>([]);
@@ -671,6 +764,50 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     setOpenRepoKeys(newKeys);
   };
 
+  /**
+   * Closing a repository tab ends its server session and drops every open and
+   * unsaved file in it, so it asks first when there is work to lose.
+   */
+  const requestCloseRepo = (repoKey: string) => {
+    const dirtyTabs =
+      repoKey === activeRepoKey
+        ? unsavedTabs
+        : workspaceSnapshots.current.get(repoKey)?.tabs.filter((tab) => tab.hasUnsavedChanges) ?? [];
+
+    if (dirtyTabs.length === 0) {
+      closeRepo(repoKey);
+      return;
+    }
+
+    confirm({
+      title: `Close ${repoKey}?`,
+      message: `${describeUnsaved(dirtyTabs)} ${dirtyTabs.length === 1 ? 'It is' : 'They are'} not saved, and closing the repository tab ends this workspace.`,
+      confirmLabel: 'Close and discard',
+      tone: 'danger',
+      onConfirm: () => closeRepo(repoKey),
+    });
+  };
+
+  /**
+   * Leaving the editor through the app's own controls (dashboard, sign out).
+   * The browser only guards reloads and tab closes, so without this the most
+   * ordinary clicks lost work silently.
+   */
+  const leaveWorkspace = (proceed: () => void) => {
+    if (unsavedTabs.length === 0) {
+      proceed();
+      return;
+    }
+
+    confirm({
+      title: 'Leave without saving?',
+      message: `${describeUnsaved(unsavedTabs)} Leaving now discards ${unsavedTabs.length === 1 ? 'it' : 'them'}.`,
+      confirmLabel: 'Leave without saving',
+      tone: 'danger',
+      onConfirm: proceed,
+    });
+  };
+
   const jsonHeaders = (headers: HeadersInit = {}, includeJson = false): HeadersInit => ({
     ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
     ...headers,
@@ -683,12 +820,31 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       headers: jsonHeaders(init.headers, typeof init.body === 'string'),
     }, fallbackMessage);
 
-  const { pdfBuilding, exportPdf: handleExportPdf } = usePdfExport({
+  const { pdfBuilding, exportPdf: handleExportPdf, exportError: pdfExportError, clearError: clearPdfExportError } = usePdfExport({
     getSessionId: () => buildSessionIdRef.current,
     request: apiRequest,
     apiUrl: API_URL,
     filename: repo ? `${repo.name}.pdf` : 'textbook.pdf',
   });
+
+  // A PDF export that produces nothing has to say so: the button used to stop
+  // spinning with no file, no reason and no retry.
+  useEffect(() => {
+    if (!pdfExportError) return;
+    setWorkspaceNotice({
+      tone: 'error',
+      title: 'Could not export the PDF',
+      advice: pdfExportError.message,
+      actionLabel: 'Try again',
+      action: () => {
+        clearPdfExportError();
+        void handleExportPdf();
+      },
+    });
+    // handleExportPdf is recreated with the hook's callbacks; the error itself
+    // is the trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdfExportError, clearPdfExportError]);
 
   const loadPreviewHistory = async (sessionId: string, preserveSelection = false) => {
     try {
@@ -714,6 +870,16 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
   };
 
   const [loadingMessage, setLoadingMessage] = useState<string>('Initializing workspace...');
+  // Set when the workspace could not be prepared at all. The author used to be
+  // bounced back to the repository picker with no explanation, which reads as
+  // "the button does nothing" and invites retrying the same failing repository.
+  const [workspaceInitError, setWorkspaceInitError] = useState<{
+    title: string;
+    advice: string;
+    details?: string;
+    canSignIn: boolean;
+  } | null>(null);
+  const [initAttempt, setInitAttempt] = useState(0);
 
   const initializeWorkspaceSession = async (
     repoData: Repository | null = repo,
@@ -782,6 +948,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       details: overrides.details || formatted.details,
       actionLabel: overrides.actionLabel || (authExpired ? 'Sign in again' : undefined),
       actionType: overrides.actionType || (authExpired ? 'signin' : undefined),
+      action: overrides.action,
     });
   };
 
@@ -905,6 +1072,10 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       setCommandPaletteOpen((open) => !open);
     });
 
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+      openSaveReviewRef.current();
+    });
+
     // PreTeXt hover documentation. Registered against 'xml' because
     // getLanguageFromFilename maps both .xml and .ptx to it, and guarded by
     // the active tab so it cannot fire for unrelated XML files.
@@ -945,11 +1116,52 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
         showNoticeFromError(error, 'Failed to fetch user profile');
       }
     };
-    
+
+    // Sign-in is read-only by default; GitHub write access is granted only when
+    // the author first pushes. GitPanel needs to know which mode it is in.
+    const fetchAccessLevel = async () => {
+      try {
+        const session = await apiRequest<{ canWriteToRepos?: boolean }>(
+          '/auth/session',
+          {},
+          'Failed to check GitHub access',
+        );
+        if (typeof session?.canWriteToRepos === 'boolean') {
+          setGitWriteAccess(session.canWriteToRepos);
+        }
+      } catch (error) {
+        // Leaving it null keeps Push enabled: the server rejects the push with
+        // its own message rather than the UI inventing one.
+        console.error('Error checking GitHub access level:', error);
+      }
+    };
+
     void fetchUserData();
+    void fetchAccessLevel();
     // Load the signed-in user once when the editor shell mounts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /**
+   * Read-only sessions reach this when they press Push. Sending an author to
+   * GitHub's consent screen from a bare button press would lose their place,
+   * so the trade is explained first.
+   */
+  const requestGitWriteAccess = useCallback(() => {
+    confirm({
+      title: 'Pushing needs write access',
+      message:
+        'Proofdesk signs in read-only. Opening, editing, building and saving a repository all happen in your own workspace, so none of it needs write access — only sending a branch back to GitHub does. GitHub will ask you to approve write access for your public repositories, then return you to this page.',
+      confirmLabel: 'Ask GitHub for write access',
+      cancelLabel: 'Keep working offline',
+      onConfirm: () => {
+        const returnTo = `${window.location.pathname}${window.location.search}`;
+        window.location.assign(
+          `${API_URL}/auth/github?access=public&returnTo=${encodeURIComponent(returnTo)}`,
+        );
+      },
+    });
+  }, [confirm, API_URL]);
 
   const fetchUserRepos = async () => {
     try {
@@ -1022,7 +1234,16 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
         } catch (error) {
           console.error('Error parsing repository data:', error);
           setLoading(false);
-          navigate('/repo-input');
+          const formatted = formatEditorError(error, 'Could not open this repository');
+          const expired = isAuthExpiredError(error);
+          setWorkspaceInitError({
+            title: expired ? 'Your sign-in expired' : formatted.title,
+            advice: expired
+              ? 'Sign in again to reopen the workspace. Nothing in your repository was changed.'
+              : formatted.advice,
+            details: formatted.details,
+            canSignIn: expired,
+          });
         }
       } else {
         setLoading(false);
@@ -1033,7 +1254,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     initializeRepo();
     // Repository initialization intentionally runs from the route/session seed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, navigate, autoCompile]);
+  }, [searchParams, navigate, autoCompile, initAttempt]);
 
   useEffect(() => {
     return () => {
@@ -1057,6 +1278,11 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       if (livePreviewTimerRef.current) {
         clearTimeout(livePreviewTimerRef.current);
       }
+
+      if (buildWaitTimerRef.current !== null) {
+        window.clearTimeout(buildWaitTimerRef.current);
+        buildWaitTimerRef.current = null;
+      }
     };
     // Unmount cleanup should use the session/timer refs captured by the editor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1075,24 +1301,23 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [unsavedTabs.length]);
+  // The in-browser renderer (Pyodide, ~10 MB from a CDN) used to be downloaded
+  // and started on mount, competing with Monaco for bandwidth while the author
+  // waited for the editor to appear. It is now loaded by the first render that
+  // actually needs it, with its own "Loading the in-browser renderer" state.
 
-  // Asynchronously pre-warm the Pyodide WebAssembly runtime in the background on mount
-  useEffect(() => {
-    const prewarmWasm = async () => {
-      try {
-        const { loadPyodideRuntime } = await import('../utils/pyodideLoader');
-        await loadPyodideRuntime();
-        console.log('[WASM] Pyodide compiler runtime pre-warmed successfully.');
-      } catch (err) {
-        console.warn('[WASM] Pyodide runtime pre-warming failed:', err);
-      }
-    };
-    void prewarmWasm();
-  }, []);
+  // GoLive: keep srcDocContent in sync when the author *switches* tabs.
+  //
+  // Editing is compiled by the debounced rebuild path in
+  // applyEditorValueChange. This effect used to depend on `tabs`, which meant a
+  // complete in-browser compile — Python, via Pyodide — on every single
+  // keystroke, in addition to the debounced one. It now runs only when the
+  // active tab, the preview base or the engine actually changes.
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
 
-  // GoLive: keep srcDocContent in sync when the user switches tabs
   useEffect(() => {
-    const tab = tabs.find((currentTab) => currentTab.id === activeTabId);
+    const tab = tabsRef.current.find((currentTab) => currentTab.id === activeTabId);
     if (!tab) {
       setSrcDocContent(null);
       return;
@@ -1105,13 +1330,24 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     }
 
     if (compilerRuntime === 'wasm' && (tab.path.endsWith('.xml') || tab.path.endsWith('.ptx'))) {
+      const cancelled = false;
       const runWasmCompile = async () => {
         try {
           const { compilePretextXmlWasm } = await import('../utils/wasmCompiler');
-          const html = await compilePretextXmlWasm(tab.content, collectWorkspaceAssets(tabs));
-          setSrcDocContent(html);
+          const html = await compilePretextXmlWasm(tab.content, collectWorkspaceAssets(tabsRef.current));
+          if (!cancelled) setSrcDocContent(html);
         } catch (error) {
           console.error('[WASM] Auto-compile failed:', error);
+          if (!cancelled) {
+            setWorkspaceNotice({
+              tone: 'error',
+              title: 'Could not render the preview',
+              advice: 'The in-browser renderer stopped on this file. Try Build Preview to use the full server build, or fix the problem it reports.',
+              details: error instanceof Error ? error.message : String(error),
+              actionLabel: 'Build Preview',
+              actionType: 'retry-build',
+            });
+          }
         }
       };
 
@@ -1120,7 +1356,9 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     }
 
     setSrcDocContent(null);
-  }, [API_URL, activeTabId, previewUrl, tabs, compilerRuntime]);
+    // Content is read through tabsRef on purpose: re-running this on every tab
+    // change is the keystroke cost this effect was moved away from.
+  }, [API_URL, activeTabId, previewUrl, compilerRuntime]);
 
   useEffect(() => {
     activeTabRef.current = activeTab || null;
@@ -1761,7 +1999,18 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     } catch (error: unknown) {
       console.error('Error fetching file tree:', error);
       if (path === '') {
-        showNoticeFromError(error, 'Error loading repository files');
+        showNoticeFromError(error, 'Error loading repository files', 'error', {
+          actionLabel: 'Try again',
+          action: () => void fetchFileTree(repoData, ''),
+        });
+      } else {
+        // A folder that fails to list used to stay open and empty, which reads
+        // as "this chapter has no files" rather than "the request failed".
+        const folderName = path.split('/').filter(Boolean).pop() || path;
+        showNoticeFromError(error, `Could not open the ${folderName} folder`, 'error', {
+          actionLabel: 'Try again',
+          action: () => void fetchFileTree(repoData, path),
+        });
       }
       return undefined;
     } finally {
@@ -1933,7 +2182,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     const panes: Array<{ id: typeof activityBarTab; label: string }> = [
       { id: 'explorer', label: 'Explorer' },
       { id: 'search', label: 'Search' },
-      { id: 'git', label: 'Source Control' },
+      { id: 'git', label: 'Save to GitHub' },
       { id: 'problems', label: 'Problems' },
       { id: 'import', label: 'Import PDF / LaTeX' },
       { id: 'history', label: 'History' },
@@ -2021,11 +2270,11 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     });
   };
 
-  const closeTab = (tabId: string) => {
+  const removeTab = (tabId: string) => {
     const tabIndex = tabs.findIndex(t => t.id === tabId);
     const newTabs = tabs.filter(t => t.id !== tabId);
     setTabs(newTabs);
-    
+
     if (activeTabId === tabId) {
       if (newTabs.length > 0) {
         const newActiveIndex = Math.min(tabIndex, newTabs.length - 1);
@@ -2036,12 +2285,37 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     }
   };
 
+  const closeTab = (tabId: string) => {
+    const tab = tabs.find(t => t.id === tabId);
+
+    if (tab?.hasUnsavedChanges) {
+      confirm({
+        title: `Discard changes to ${tab.name}?`,
+        message: 'This file has edits that were never saved. Closing it loses them; there is no undo.',
+        confirmLabel: 'Discard and close',
+        tone: 'danger',
+        onConfirm: () => removeTab(tabId),
+      });
+      return;
+    }
+
+    removeTab(tabId);
+  };
+
   const closeAllTabs = () => {
-    const hasUnsaved = tabs.some(t => t.hasUnsavedChanges);
-    if (hasUnsaved) {
-      if (!confirm('You have unsaved changes. Close all tabs anyway?')) {
-        return;
-      }
+    const dirtyCount = tabs.filter(t => t.hasUnsavedChanges).length;
+    if (dirtyCount > 0) {
+      confirm({
+        title: 'Close all tabs?',
+        message: `${describeUnsaved(tabs.filter(t => t.hasUnsavedChanges))} Closing every tab discards ${dirtyCount === 1 ? 'it' : 'them'}.`,
+        confirmLabel: 'Close and discard',
+        tone: 'danger',
+        onConfirm: () => {
+          setTabs([]);
+          setActiveTabId(null);
+        },
+      });
+      return;
     }
     setTabs([]);
     setActiveTabId(null);
@@ -2049,10 +2323,28 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
 
   const closeOtherTabs = (tabId: string) => {
     const tabToKeep = tabs.find(t => t.id === tabId);
-    if (tabToKeep) {
+    if (!tabToKeep) return;
+
+    const others = tabs.filter(t => t.id !== tabId);
+    const dirtyOthers = others.filter(t => t.hasUnsavedChanges);
+
+    const keepOnly = () => {
       setTabs([tabToKeep]);
       setActiveTabId(tabId);
+    };
+
+    if (dirtyOthers.length > 0) {
+      confirm({
+        title: 'Close the other tabs?',
+        message: `${describeUnsaved(dirtyOthers)} Only ${tabToKeep.name} will stay open.`,
+        confirmLabel: 'Close and discard',
+        tone: 'danger',
+        onConfirm: keepOnly,
+      });
+      return;
     }
+
+    keepOnly();
   };
 
   const updateTabContent = (tabId: string, content: string) => {
@@ -2221,6 +2513,46 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     setCompiledOutput('');
   };
 
+  // A successful build is the moment the compiled pages exist, so that is when
+  // the accessibility check is worth running: the badge fills in on its own and
+  // the author hears about problems without opening a panel to look for them.
+  useEffect(() => {
+    const sid = buildSessionId;
+    if (!sid || !buildResult?.success) return;
+    if (a11yCheckedSessionRef.current === sid) return;
+    a11yCheckedSessionRef.current = sid;
+
+    void (async () => {
+      try {
+        const response = await fetch(`${API_URL}/build/a11y/${sid}`, { credentials: 'include' });
+        if (!response.ok) return;
+        const report = (await response.json()) as {
+          findings?: Array<{ severity: 'error' | 'warning' }>;
+          pagesAudited?: number;
+        };
+        const findings = report.findings ?? [];
+        const errors = findings.filter((finding) => finding.severity === 'error').length;
+        const warnings = findings.filter((finding) => finding.severity === 'warning').length;
+        setA11ySummary({ errors, warnings, pages: report.pagesAudited ?? 0 });
+
+        if (errors > 0) {
+          setWorkspaceNotice({
+            tone: 'info',
+            title: `The built book has ${errors} accessibility problem${errors === 1 ? '' : 's'}`,
+            advice: 'Each one is traced to the source line that causes it, in the Accessibility panel.',
+            actionLabel: 'Show them',
+            action: () => {
+              setActivityBarTab('a11y');
+              setSidebarOpen(true);
+            },
+          });
+        }
+      } catch {
+        // The check is advisory: a build that succeeded stays a success.
+      }
+    })();
+  }, [buildSessionId, buildResult?.success, API_URL, setSidebarOpen]);
+
   const applyBuildResponse = (data: BuildResponse, options: { quiet?: boolean } = {}) => {
     // Any explanation was of the build this result replaces.
     resetBuildExplanation();
@@ -2321,14 +2653,33 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
         })
       }, 'Build initialization failed');
 
-      // Another build is already running for this repo - show waiting UI and retry
+      // Another build is already running for this repo — wait for it, but let
+      // the author stop the loop and see how long it has been going on.
       if ((data as { buildInProgress?: boolean }).buildInProgress) {
+        buildWaitAttemptRef.current += 1;
+        const attempt = buildWaitAttemptRef.current;
+        if (buildWaitTimerRef.current !== null) {
+          window.clearTimeout(buildWaitTimerRef.current);
+        }
         setWorkspaceNotice({
           tone: 'info',
-          title: 'Build already in progress',
-          advice: 'A build is already running for this repository. Checking back automatically in 20 seconds...',
+          title: 'A build is already running for this repository',
+          advice: `Checking again in 20 seconds (check ${attempt}). You do not need to do anything, and you can keep editing.`,
+          actionLabel: 'Stop checking',
+          action: () => {
+            if (buildWaitTimerRef.current !== null) {
+              window.clearTimeout(buildWaitTimerRef.current);
+              buildWaitTimerRef.current = null;
+            }
+            setWorkspaceNotice({
+              tone: 'info',
+              title: 'Stopped checking for the running build',
+              advice: 'Press Build Preview when you want to start a new build.',
+            });
+          },
         });
-        setTimeout(() => {
+        buildWaitTimerRef.current = window.setTimeout(() => {
+          buildWaitTimerRef.current = null;
           void initializeBuildSession(repoData, options);
         }, 20000);
         return workspaceSessionId || null;
@@ -2391,15 +2742,18 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
   };
 
   // Extract the first xml:id from the active PTX/XML file — used for per-section builds.
+  // Deferred: scanning the whole buffer for xml:id on every keystroke was part
+  // of the typing cost, and a section id does not need to be known mid-word.
+  const deferredActiveContent = useDeferredValue(activeTab?.content ?? '');
   const activeSectionXmlId = useMemo<string | null>(() => {
     if (!activeTab) return null;
     const ext = activeTab.path.split('.').pop()?.toLowerCase();
     if (ext !== 'xml' && ext !== 'ptx') return null;
-    const m = /xml:id="([a-zA-Z0-9_-]+)"/.exec(activeTab.content);
+    const m = /xml:id="([a-zA-Z0-9_-]+)"/.exec(deferredActiveContent);
     return m?.[1] ?? null;
-  // Recompute when the tab or its content changes.
+  // Recompute when the tab or its deferred content changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab?.id, activeTab?.content]);
+  }, [activeTab?.id, activeTab?.path, deferredActiveContent]);
 
   // Keep ref in sync so runQueuedRebuild (a closure) can read the latest value
   useEffect(() => {
@@ -2418,12 +2772,23 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       // Switch to WASM
       const activeTab = tabs.find(t => t.id === activeTabId);
       if (activeTab && (activeTab.path.endsWith('.xml') || activeTab.path.endsWith('.ptx'))) {
+        setCompiling(true);
         try {
           const { compilePretextXmlWasm } = await import('../utils/wasmCompiler');
           const html = await compilePretextXmlWasm(activeTab.content, collectWorkspaceAssets(tabs));
           setSrcDocContent(html);
         } catch (err) {
+          // Without this the pane kept the previous page and the author had no
+          // way to tell that the new engine had rejected the file.
           console.error('[WASM] Switch compile failed:', err);
+          setWorkspaceNotice({
+            tone: 'error',
+            title: 'The in-browser renderer stopped on this file',
+            advice: 'Fix the problem it reports, or switch the engine back to "On server" for the full build.',
+            details: err instanceof Error ? err.message : String(err),
+          });
+        } finally {
+          setCompiling(false);
         }
       }
     }
@@ -2541,6 +2906,8 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     setPendingSaveChanges(summarizeUnsavedTabs(tabs));
     setSaveReviewOpen(true);
   };
+
+  openSaveReviewRef.current = openSaveReview;
 
   const compileCode = async (filename: string = 'untitled', content: string | undefined = activeTab?.content) => {
     if (compilationMode !== 'file' || !content) return;
@@ -2719,6 +3086,69 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
 
   handleEditorChangeRef.current = handleEditorChange;
 
+  if (workspaceInitError) {
+    return (
+      <div className="h-screen bg-zinc-50 dark:bg-zinc-950 flex items-center justify-center px-4">
+        <div
+          role="alert"
+          className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-7 text-center shadow-xl dark:border-rose-900/60 dark:bg-zinc-900"
+        >
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 dark:bg-rose-950/40">
+            <AlertCircle className="h-6 w-6 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+          </div>
+          <h2 className="text-lg font-black tracking-tight text-zinc-900 dark:text-zinc-50">
+            {workspaceInitError.title}
+          </h2>
+          <p className="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+            {workspaceInitError.advice}
+          </p>
+          {workspaceInitError.details && (
+            <details className="mt-3 text-left">
+              <summary className="cursor-pointer text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                Show details
+              </summary>
+              <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-zinc-950 p-3 text-[11px] leading-5 text-zinc-200">
+                {workspaceInitError.details}
+              </pre>
+            </details>
+          )}
+
+          <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
+            {workspaceInitError.canSignIn ? (
+              <button
+                onClick={() => {
+                  onLogout();
+                  navigate('/');
+                }}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                Sign in again
+              </button>
+            ) : (
+              <button
+                onClick={() => {
+                  setWorkspaceInitError(null);
+                  setLoading(true);
+                  setLoadingMessage('Retrying…');
+                  setInitAttempt((attempt) => attempt + 1);
+                }}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                Try again
+              </button>
+            )}
+            <button
+              onClick={() => navigate('/repo-input')}
+              className="rounded-lg border border-zinc-200 px-4 py-2 text-xs font-bold text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Choose another repository
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (loading && !activeTabId) {
     return (
       <div className="h-screen bg-zinc-50 dark:bg-zinc-950 flex items-center justify-center">
@@ -2732,14 +3162,31 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
           <div>
             <h2 className="text-xl font-black text-zinc-900 dark:text-zinc-50 tracking-tight mb-2 uppercase">Setting Up Workspace</h2>
             <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400 leading-relaxed italic">{loadingMessage}</p>
+            {/* An honest indeterminate bar: the old one sat at 40% forever,
+                which is why authors decided the page had hung. */}
+            <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-500">
+              The first build of a repository can take a few minutes. You can leave this tab open.
+            </p>
           </div>
           <div className="w-48 h-1 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
-            <div className="h-full bg-indigo-600 animate-loading" style={{ width: '40%' }} />
+            <div className="h-full w-full bg-indigo-600 animate-loading" />
           </div>
+          <button
+            onClick={() => navigate('/repo-input')}
+            className="text-xs font-bold text-zinc-500 underline-offset-2 hover:text-zinc-900 hover:underline dark:text-zinc-400 dark:hover:text-zinc-100"
+          >
+            Cancel and pick a different repository
+          </button>
         </div>
       </div>
     );
   }
+
+  // Export used to be enabled as soon as a session existed, so the author could
+  // click it before anything had been built and get an empty archive.
+  const hasExportableOutput = Boolean(
+    buildSessionId && (previewUrl || previewEntryFile || buildResult?.success),
+  );
 
   const sidebarPanelWidth = isCompactViewport
     ? 'min(300px, calc(100vw - 3.5rem))'
@@ -2762,8 +3209,6 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
         saving={saving}
         unsavedCount={unsavedTabs.length}
         compileRepository={() => compileRepository()}
-        compileSectionById={activeSectionXmlId ? compileSectionById : undefined}
-        activeSectionXmlId={activeSectionXmlId}
         compiling={compiling}
         collaborationEnabled={collaborationEnabled}
         switchToSoloMode={switchToSoloMode}
@@ -2774,14 +3219,14 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
         createTeamSession={createTeamSession}
         teamSessionNotice={teamSessionNotice}
         onExportZip={handleExportZip}
-        canExport={!!buildSessionId}
+        canExport={hasExportableOutput}
         onExportPdf={handleExportPdf}
         pdfBuilding={pdfBuilding}
-        canExportPdf={!!buildSessionId}
+        canExportPdf={hasExportableOutput}
         profileDropdownOpen={profileDropdownOpen}
         setProfileDropdownOpen={setProfileDropdownOpen}
-        onLogout={onLogout}
-        navigateToRepoInput={() => navigate('/repo-input')}
+        onLogout={() => leaveWorkspace(onLogout)}
+        navigateToRepoInput={() => leaveWorkspace(() => navigate('/repo-input'))}
         splitView={splitView}
         toggleSplitView={toggleSplitView}
       />
@@ -2789,6 +3234,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       <WorkspaceNoticeBanner
         notice={workspaceNotice}
         onAction={handleWorkspaceNoticeAction}
+        action={workspaceNotice?.action}
         onDismiss={() => setWorkspaceNotice(null)}
         secondaryActionLabel={
           workspaceNotice?.actionType === 'retry-build' && buildSessionId && !buildExplainer.unavailable
@@ -2819,7 +3265,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
               setSelectedRepo(snap.repo);
             }
           }}
-          onClose={closeRepo}
+          onClose={requestCloseRepo}
           onOpenNew={() => {
             fetchUserRepos();
             setShowRepoSwitcher(true);
@@ -2905,7 +3351,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
                 ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-sm ring-1 ring-zinc-900/5'
                 : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800'
             }`}
-            title="Source Control"
+            title="Save to GitHub"
           >
             <GitBranch className="w-5 h-5" />
           </button>
@@ -2933,6 +3379,34 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
             {allDiagnostics.some((d) => d.severity === 'error') && (
               <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-3.5 flex items-center justify-center rounded-full bg-rose-500 text-white text-[9px] font-bold px-0.5">
                 {allDiagnostics.filter((d) => d.severity === 'error').length}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => {
+              if (activityBarTab === 'a11y' && sidebarOpen) setSidebarOpen(false);
+              else {
+                setActivityBarTab('a11y');
+                setSidebarOpen(true);
+              }
+            }}
+            className={`relative p-2.5 rounded-xl transition-all active:scale-90 ${
+              activityBarTab === 'a11y' && sidebarOpen
+                ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-sm ring-1 ring-zinc-900/5'
+                : a11ySummary && a11ySummary.errors > 0
+                  ? 'text-rose-500 hover:bg-zinc-200 dark:hover:bg-zinc-800'
+                  : a11ySummary && a11ySummary.warnings > 0
+                    ? 'text-amber-500 hover:bg-zinc-200 dark:hover:bg-zinc-800'
+                    : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800'
+            }`}
+            title="Accessibility of the built book"
+            aria-label="Accessibility of the built book"
+          >
+            <ShieldCheck className="w-5 h-5" />
+            {a11ySummary && a11ySummary.errors > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-3.5 flex items-center justify-center rounded-full bg-rose-500 text-white text-[9px] font-bold px-0.5">
+                {a11ySummary.errors}
               </span>
             )}
           </button>
@@ -2968,7 +3442,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
                 ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-sm ring-1 ring-zinc-900/5'
                 : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800'
             }`}
-            title="Revision History (Time Travel)"
+            title="History of this file"
           >
             <History className="w-5 h-5" />
           </button>
@@ -2976,13 +3450,34 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
         </nav>
 
         {/* Sidebar Container */}
+        {sidebarOpen && isCompactViewport && (
+          // On a phone the sidebar covers nearly the whole editor. A backdrop
+          // gives an obvious way out by tapping, which the rail icon alone was not.
+          <div
+            data-testid="sidebar-backdrop"
+            className="absolute inset-0 z-20 bg-zinc-950/40"
+            onClick={() => setSidebarOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+
         {sidebarOpen && (
-          <aside 
-            className={`bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800 flex flex-col flex-shrink-0 animate-in slide-in-from-left duration-300 z-20 ${
+          <aside
+            aria-label="Workspace sidebar"
+            className={`bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800 flex flex-col flex-shrink-0 animate-in slide-in-from-left duration-300 z-30 ${
               isCompactViewport ? 'absolute bottom-0 left-14 top-0 shadow-2xl' : ''
             }`}
             style={{ width: sidebarPanelWidth }}
           >
+            {isCompactViewport && (
+              <button
+                onClick={() => setSidebarOpen(false)}
+                className="absolute right-2 top-2 z-30 rounded-lg bg-zinc-100 p-1.5 text-zinc-500 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-400"
+                aria-label="Close sidebar"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
             <div className="flex-1 overflow-hidden">
               {activityBarTab === 'explorer' && (
                 <EditorExplorerPane
@@ -3054,6 +3549,8 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
                   repo={repo}
                   apiUrl={API_URL}
                   workspaceSessionId={buildSessionId}
+                  canPush={gitWriteAccess !== false}
+                  onRequestWriteAccess={requestGitWriteAccess}
                   onFileClick={openFileInTab}
                   onWorkspaceRefresh={() => {
                     if (repo) {
@@ -3096,6 +3593,16 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
                 />
               )}
 
+              {activityBarTab === 'a11y' && (
+                <EditorAccessibilityPane
+                  sessionId={buildSessionId}
+                  apiUrl={API_URL}
+                  activeFilePath={activeTab?.path}
+                  onNavigate={(path, line) => void openFileInTab(path, line)}
+                  onReport={setA11ySummary}
+                />
+              )}
+
               {activityBarTab === 'graph' && (
                 <EditorGraphPane
                   activeFilePath={activeTab?.path}
@@ -3103,10 +3610,20 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
               )}
             </div>
 
-            {/* Resize Handle */}
+            {/* Resize Handle. Pointer events cover mouse, touch and pen; the
+                separator role and arrow keys make it usable without a mouse. */}
             <div
-              className={`${isCompactViewport ? 'hidden' : 'absolute'} top-0 right-0 w-1 h-full cursor-col-resize hover:bg-indigo-500/30 transition-colors z-30`}
-              onMouseDown={handleSidebarResizeStart}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize the sidebar"
+              aria-valuenow={Math.round(sidebarWidth)}
+              aria-valuemin={200}
+              aria-valuemax={500}
+              tabIndex={isCompactViewport ? -1 : 0}
+              className={`${isCompactViewport ? 'hidden' : 'absolute'} top-0 right-0 w-1 h-full cursor-col-resize hover:bg-indigo-500/30 focus:bg-indigo-500/50 focus:outline-none transition-colors z-30`}
+              style={{ touchAction: 'none' }}
+              onPointerDown={handleSidebarResizeStart}
+              onKeyDown={handleSidebarResizeKeyDown}
             />
           </aside>
         )}
@@ -3154,6 +3671,24 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
               splitView={splitView}
               compilerRuntime={compilerRuntime}
               onChangeCompilerRuntime={handleCompilerRuntimeChange}
+              // What the pane is actually showing, so an in-browser draft is
+              // never mistaken for the real book, and a failed build is never
+              // silently replaced by the last page that worked.
+              previewSource={srcDocContent && !previewUrl ? 'in-browser' : previewUrl ? 'server' : undefined}
+              stale={Boolean(repoCompilationResult && repoCompilationResult.success === false && previewUrl)}
+              builtSectionXmlId={buildResult?.xmlId ?? null}
+              buildFailure={
+                repoCompilationResult && repoCompilationResult.success === false
+                  ? {
+                      title: workspaceNotice?.title || 'The build did not finish',
+                      advice: workspaceNotice?.advice,
+                    }
+                  : null
+              }
+              onEditorResizeKeyDown={handleEditorResizeKeyDown}
+              editorWidthPercent={editorWidth}
+              onBuildSection={activeSectionXmlId ? compileSectionById : undefined}
+              sectionXmlId={activeSectionXmlId}
             />
           </div>
         </div>
@@ -3196,9 +3731,23 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
           }}
           onClose={() => setStreamingBuildSessionId(null)}
           onOpenLocation={(path, line) => void openFileInTab(path, line)}
+          onCancel={() => {
+            const sid = buildSessionIdRef.current;
+            if (!sid) return;
+            // The panel stays open: the build reports its cancelled result
+            // through the same stream, so the author sees it stop.
+            void apiRequest(`/build/cancel/${sid}`, { method: 'POST' }, 'Could not cancel the build').catch(
+              (error: unknown) => showNoticeFromError(error, 'Could not cancel the build'),
+            );
+          }}
           explainer={buildExplainer}
         />
       )}
+
+      {/* The app's own confirmation dialog: native confirm()/alert()/prompt()
+          are blocked or suppressed by many browsers and look nothing like the
+          product the author is working in. */}
+      {confirmDialog}
 
       <SaveReviewDialog
         isOpen={saveReviewOpen}

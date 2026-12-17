@@ -204,6 +204,12 @@ export interface BuildSession {
   branch?: string;
   creatorLogin?: string | null;
   pdfReady?: boolean;
+  /**
+   * True for the operator-prewarmed demo build. Its compiled output is served
+   * read-only to anonymous visitors, which is the whole point of a demo that
+   * asks nobody for a GitHub account.
+   */
+  isDemo?: boolean;
 }
 
 export interface BuildCacheEntry {
@@ -252,6 +258,8 @@ class BuildExecutor {
   public cacheFile: string;
   public inProgress: Map<string, Promise<WorkspacePaths>>;
   public dockerBuildsInProgress: Set<string>;
+  /** Sessions whose build the author asked to stop. */
+  public cancelledSessions: Set<string> = new Set();
   public buildLogs: Map<string, BuildLogEntry>;
   public buildPromises: Map<string, Promise<any>>;
   public pdfBuilds: Map<string, Promise<string | null>>;
@@ -316,6 +324,18 @@ class BuildExecutor {
 
   setSession(sessionId: string, session: BuildSession): void {
     this.sessions.set(sessionId, session);
+  }
+
+  /**
+   * Marks a prewarmed build as the public demo, which is what lets an anonymous
+   * visitor read its preview (see preview.routes.ts). Only ever called from
+   * operator-driven prewarming — never in response to a request.
+   */
+  markAsDemoSession(sessionId: string): boolean {
+    const session = this.sessions.get(sessionId);
+    if (!session) return false;
+    session.isDemo = true;
+    return true;
   }
 
   deleteSession(sessionId: string): boolean {
@@ -477,6 +497,28 @@ class BuildExecutor {
     // Strip ANSI escape codes and handle \r (progress-bar overwrites)
     const parts = str.split('\r');
     return parts[parts.length - 1].replace(/\x1B\[[0-9;]*[mGKHFABCDEJIiRSTnhlLMPXZ]/g, '');
+  }
+
+  /**
+   * Stops a build the author no longer wants.
+   *
+   * Builds run inside the session's persistent container, so removing that
+   * container is what actually stops the work; the next build starts a fresh
+   * one automatically. The exec client then exits non-zero, which is reported
+   * back through the log stream as a cancelled build rather than a failure.
+   */
+  async cancelBuild(sessionId: string): Promise<{ cancelled: boolean }> {
+    const buffer = this.buildLogs.get(sessionId);
+    const running = this.buildPromises.has(sessionId) || Boolean(buffer && !buffer.done);
+    if (!running) {
+      return { cancelled: false };
+    }
+
+    this.cancelledSessions.add(sessionId);
+    this._initLog(sessionId);
+    this._appendLog(sessionId, 'Build cancelled at your request. Stopping the build container…', 'stderr');
+    await this._stopPersistentContainer(sessionId).catch(() => {});
+    return { cancelled: true };
   }
 
   _initLog(sessionId: string): void {
@@ -1519,10 +1561,12 @@ class BuildExecutor {
         durationSeconds
       );
 
-      // Cache the successful build — but only a pristine one. After an edit the
-      // output no longer corresponds to the commit hash it would be keyed under,
-      // and the next session to open that commit would be served the edit.
-      if (success && !session.hasLocalEdits) {
+      // Cache the successful build — but only a pristine, whole-book one. After
+      // an edit the output no longer corresponds to the commit hash it would be
+      // keyed under, and the next session to open that commit would be served
+      // the edit. A per-section build is keyed the same way, so caching it would
+      // serve every later visitor a textbook containing one chapter.
+      if (shouldCacheWholeBuild({ success, hasLocalEdits: Boolean(session.hasLocalEdits), xmlId })) {
         const repoKey = `${session.owner}/${session.repo}`;
         // commitHash was already resolved above before the Docker run
         try {
@@ -1568,6 +1612,9 @@ class BuildExecutor {
         });
         await this._saveCache();
         logger.info(`[BuildCache] Cached ${repoKey}@${commitHash?.slice(0, 7)}`);
+      }
+
+      if (success) {
         session.previewPath = await syncPreviewBundle({
           sessionId,
           outputPath: session.outputPath,
@@ -1591,6 +1638,9 @@ class BuildExecutor {
         stderr,
         command: `docker ${args.join(' ')}`,
         sessionId,
+        // Which scope was built, so the editor can say so instead of implying
+        // the whole book is current.
+        xmlId,
       };
     } catch (err: any) {
       const diff = process.hrtime(buildStartTime);
@@ -1603,6 +1653,23 @@ class BuildExecutor {
         },
         durationSeconds
       );
+
+      if (this.cancelledSessions.delete(sessionId)) {
+        logger.info('Build cancelled by the author', { sessionId });
+        return {
+          success: false,
+          buildType: 'scons-html',
+          artifacts: [],
+          entryFile: null,
+          stdout: err.stdout || '',
+          stderr: err.stderr || err.message,
+          command: `docker ${args.join(' ')}`,
+          sessionId,
+          cancelled: true,
+          error: 'Build cancelled',
+          advice: 'You cancelled this build. Press Build Preview to start a new one.',
+        };
+      }
 
       logger.error(`Build error: ${err.message}`, err);
       return {
@@ -1626,6 +1693,10 @@ class BuildExecutor {
   async startBuild(sessionId: string, options: { xmlId?: string | null; traceParent?: string | null } = {}): Promise<any> {
     const session = this.sessions.get(sessionId);
     if (!session) throw new Error('Invalid build session');
+
+    // A new build for this session must not inherit a cancellation flag left
+    // behind by an earlier one that was stopped after it had already finished.
+    this.cancelledSessions.delete(sessionId);
 
     await this._startLog(sessionId);
 
@@ -1670,11 +1741,22 @@ class BuildExecutor {
 
   /* ─── prewarm: build a repo in the background at server startup ──────────── */
 
-  async prewarm(owner: string, repo: string, token: string | null = null): Promise<void> {
+  async prewarm(
+    owner: string,
+    repo: string,
+    token: string | null = null,
+    { demo = false }: { demo?: boolean } = {},
+  ): Promise<void> {
     const repoKey = `${owner}/${repo}`;
     console.log(`[Prewarm] Starting background build for ${repoKey}`);
     try {
       const { sessionId, fromCache } = await this.prepareRepository(owner, repo, token);
+
+      // Only the operator's startup prewarm (PREWARM_REPOS) may publish a
+      // build to anonymous visitors. A user-triggered prewarm of a repo they
+      // can read must never make its preview public.
+      if (demo) this.markAsDemoSession(sessionId);
+
       if (fromCache) {
         console.log(`[Prewarm] ${repoKey} — already cached, nothing to do`);
         return;
@@ -1997,6 +2079,25 @@ class BuildExecutor {
     this.buildLogs.delete(sessionId);
     this.buildPromises.delete(sessionId);
   }
+}
+
+/**
+ * Whether a finished build may become the cached copy of a repository.
+ *
+ * Only a pristine, whole-book build may: a cache entry is keyed by repository
+ * and commit, so caching an edited build would serve the edit, and caching a
+ * single-section build would serve a textbook containing one chapter.
+ */
+export function shouldCacheWholeBuild({
+  success,
+  hasLocalEdits,
+  xmlId,
+}: {
+  success: boolean;
+  hasLocalEdits: boolean;
+  xmlId: string | null;
+}): boolean {
+  return success && !hasLocalEdits && !xmlId;
 }
 
 const buildExecutorInstance = new BuildExecutor();

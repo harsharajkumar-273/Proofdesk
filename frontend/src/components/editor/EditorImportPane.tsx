@@ -10,6 +10,7 @@ import {
   Sparkles,
   GitCompare,
   Code2,
+  X,
 } from 'lucide-react';
 import {
   diffLines,
@@ -71,6 +72,16 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
   const [newFileName, setNewFileName] = useState('src/imported-pretext.xml');
   const [creatingFile, setCreatingFile] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
+  /** Seconds the conversion in flight has taken, so a slow one looks alive. */
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  /** Set when the author cancelled, so the pane says so instead of showing an error. */
+  const [conversionCancelled, setConversionCancelled] = useState(false);
+  /** Which tab produced the draft below, so mock mode can be called out for PDFs. */
+  const [conversionOrigin, setConversionOrigin] = useState<'pdf' | 'text' | null>(null);
+
+  /** Aborts the conversion in flight, so Cancel really stops the work. */
+  const abortRef = useRef<AbortController | null>(null);
+  const elapsedTimerRef = useRef<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const insertTimerRef = useRef<number | null>(null);
@@ -109,9 +120,45 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
   useEffect(
     () => () => {
       if (insertTimerRef.current !== null) window.clearTimeout(insertTimerRef.current);
+      if (elapsedTimerRef.current !== null) window.clearInterval(elapsedTimerRef.current);
+      abortRef.current?.abort();
     },
     [],
   );
+
+  /**
+   * Starts one conversion: a controller so Cancel can abort it, and a ticker so
+   * the elapsed seconds keep moving while the server works.
+   */
+  const beginConversion = () => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    if (elapsedTimerRef.current !== null) window.clearInterval(elapsedTimerRef.current);
+    setElapsedSeconds(0);
+    const startedAt = Date.now();
+    elapsedTimerRef.current = window.setInterval(() => {
+      setElapsedSeconds(Math.max(1, Math.round((Date.now() - startedAt) / 1000)));
+    }, 1000);
+
+    setConversionCancelled(false);
+    setConverting(true);
+    return controller;
+  };
+
+  const endConversion = () => {
+    if (elapsedTimerRef.current !== null) {
+      window.clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+    abortRef.current = null;
+    setElapsedSeconds(0);
+    setConverting(false);
+  };
+
+  const handleCancelConversion = () => {
+    abortRef.current?.abort();
+  };
 
   /** Validates and stores a candidate file from either the picker or a drop. */
   const acceptFile = useCallback((file: File | null) => {
@@ -165,7 +212,7 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
       setError('Please paste some LaTeX or Markdown content.');
       return;
     }
-    setConverting(true);
+    const controller = beginConversion();
     setError(null);
     try {
       const res = await fetch(`${apiUrl}/import/text`, {
@@ -173,6 +220,7 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: latexInput }),
+        signal: controller.signal,
       });
 
       if (!res.ok) {
@@ -182,12 +230,17 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
       const data = (await res.json()) as { success: boolean; pretext: string };
       setConvertedXml(data.pretext);
       setConversionSource(latexInput);
+      setConversionOrigin('text');
       setPreviewMode('diff');
     } catch (err) {
+      if (controller.signal.aborted) {
+        setConversionCancelled(true);
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg || 'Text conversion failed');
     } finally {
-      setConverting(false);
+      endConversion();
     }
   };
 
@@ -197,7 +250,7 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
       setError(validation.error ?? 'Please select a PDF file first.');
       return;
     }
-    setConverting(true);
+    const controller = beginConversion();
     setError(null);
 
     const formData = new FormData();
@@ -208,6 +261,7 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
         method: 'POST',
         credentials: 'include',
         body: formData,
+        signal: controller.signal,
       });
 
       if (!res.ok) {
@@ -218,12 +272,17 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
       setConvertedXml(data.pretext);
       // A PDF has no textual "before", so the draft shows as all additions.
       setConversionSource('');
+      setConversionOrigin('pdf');
       setPreviewMode('diff');
     } catch (err) {
+      if (controller.signal.aborted) {
+        setConversionCancelled(true);
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg || 'PDF conversion failed');
     } finally {
-      setConverting(false);
+      endConversion();
     }
   };
 
@@ -243,6 +302,7 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
       await onCreateNewFile(newFileName.trim(), convertedXml);
       setConvertedXml('');
       setConversionSource('');
+      setConversionOrigin(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg || 'Failed to create file');
@@ -255,6 +315,13 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
     () => (convertedXml ? diffLines(conversionSource, convertedXml) : null),
     [conversionSource, convertedXml],
   );
+
+  /**
+   * Without PDF credentials the server ignores the upload and hands back a
+   * built-in chapter, so the author has to be told before anything is inserted.
+   */
+  const usesSampleChapter = !mathPixConfigured && conversionOrigin === 'pdf';
+  const sampleSourceName = pdfFile?.name;
 
   const renderDiffRow = (row: DiffRow, index: number) => {
     const tone =
@@ -297,7 +364,9 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
         <div className="mx-4 mt-4 p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl text-amber-700 dark:text-amber-300 text-xs flex gap-2">
           <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
           <div>
-            <span className="font-bold">Mock Mode Active:</span> MathPix credentials are missing in the backend environment. Uploading any PDF will convert a simulated linear algebra sample chapter for demo preview.
+            <span className="font-bold">Sample mode:</span> PDF conversion is not set up on this server, so
+            uploading a PDF loads a built-in linear algebra sample chapter instead. Your document is not read
+            or converted. Pasted LaTeX is converted normally.
           </div>
         </div>
       )}
@@ -336,6 +405,17 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
             className="p-3 bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/40 rounded-xl text-rose-600 dark:text-rose-400 text-xs"
           >
             {error}
+          </div>
+        )}
+
+        {/* Cancelling is a normal choice, not a failure, so it gets a quieter note. */}
+        {conversionCancelled && !converting && (
+          <div
+            role="status"
+            className="p-3 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl text-xs text-zinc-600 dark:text-zinc-400"
+          >
+            Conversion cancelled — nothing was changed. Start it again whenever you are ready.
+            {pdfFile && activeTab === 'pdf' ? ` ${pdfFile.name} is still selected.` : ''}
           </div>
         )}
 
@@ -391,18 +471,36 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
               )}
             </div>
 
-            <button
-              onClick={handleConvertPdf}
-              disabled={converting || !pdfFile}
-              className="w-full h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
-            >
-              {converting ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleConvertPdf}
+                disabled={converting || !pdfFile}
+                className="flex-1 h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+              >
+                {converting ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+                <span>{converting ? `Converting PDF… ${elapsedSeconds}s` : 'Convert PDF'}</span>
+              </button>
+
+              {converting && (
+                <button
+                  onClick={handleCancelConversion}
+                  className="h-10 px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
               )}
-              <span>{converting ? 'Converting PDF…' : 'Convert PDF'}</span>
-            </button>
+            </div>
+
+            {converting && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                Long chapters can take a minute or two. Cancelling stops the conversion and nothing is inserted.
+              </p>
+            )}
           </div>
         ) : (
           <div className="flex flex-col gap-3 h-full min-h-[220px]">
@@ -414,18 +512,30 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
               className="flex-1 min-h-[150px] p-3 text-xs border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 rounded-xl outline-none font-mono focus:border-indigo-500 transition-colors"
             />
 
-            <button
-              onClick={handleConvertText}
-              disabled={converting || !latexInput.trim()}
-              className="w-full h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
-            >
-              {converting ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleConvertText}
+                disabled={converting || !latexInput.trim()}
+                className="flex-1 h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+              >
+                {converting ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+                <span>{converting ? `Converting Text… ${elapsedSeconds}s` : 'Convert Text'}</span>
+              </button>
+
+              {converting && (
+                <button
+                  onClick={handleCancelConversion}
+                  className="h-10 px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
               )}
-              <span>{converting ? 'Converting Text…' : 'Convert Text'}</span>
-            </button>
+            </div>
           </div>
         )}
 
@@ -442,7 +552,7 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
                   onClick={() => setPreviewMode('diff')}
                   aria-pressed={previewMode === 'diff'}
                   title="Show as a changeset"
-                  className={`px-2 py-1 rounded-md text-[11px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors ${
+                  className={`px-2 py-1 rounded-md text-xs font-bold uppercase tracking-wider flex items-center gap-1 transition-colors ${
                     previewMode === 'diff'
                       ? 'bg-white dark:bg-zinc-900 text-indigo-600 dark:text-indigo-400'
                       : 'text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300'
@@ -455,7 +565,7 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
                   onClick={() => setPreviewMode('raw')}
                   aria-pressed={previewMode === 'raw'}
                   title="Show raw XML"
-                  className={`px-2 py-1 rounded-md text-[11px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors ${
+                  className={`px-2 py-1 rounded-md text-xs font-bold uppercase tracking-wider flex items-center gap-1 transition-colors ${
                     previewMode === 'raw'
                       ? 'bg-white dark:bg-zinc-900 text-indigo-600 dark:text-indigo-400'
                       : 'text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300'
@@ -467,7 +577,7 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+            <div className="flex items-center gap-2 text-xs text-zinc-500">
               <span className="font-bold text-emerald-600 dark:text-emerald-400">
                 {formatDiffSummary(diff.summary)}
               </span>
@@ -478,15 +588,34 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
               </span>
             </div>
 
+            {/* Sample mode: say plainly that the upload was ignored, before anything is inserted. */}
+            {usesSampleChapter && (
+              <div
+                role="alert"
+                className="flex gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs leading-relaxed text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300"
+              >
+                <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <p className="font-bold">
+                    {sampleSourceName ? `${sampleSourceName} was not used.` : 'Your uploaded PDF was not used.'}
+                  </p>
+                  <p>
+                    The chapter below is a built-in linear algebra sample that ships with Proofdesk, not a
+                    conversion of your document. PDF conversion has to be set up on this server first.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {diff.truncated && (
-              <div className="text-[11px] text-amber-600 dark:text-amber-400">
+              <div className="text-xs text-amber-600 dark:text-amber-400">
                 Document is large — showing a whole-block comparison rather than a
                 line-by-line one.
               </div>
             )}
 
             {previewMode === 'diff' ? (
-              <div className="max-h-[320px] overflow-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-900 dark:bg-zinc-950 py-2 font-mono text-[11px]">
+              <div className="max-h-[320px] overflow-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-900 dark:bg-zinc-950 py-2 font-mono text-xs">
                 {diff.rows.map(renderDiffRow)}
               </div>
             ) : (
@@ -507,10 +636,22 @@ const EditorImportPane: React.FC<EditorImportPaneProps> = ({
                     ? 'bg-green-600 hover:bg-green-500 text-white'
                     : 'bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed'
                 }`}
-                title={activeTabOpen ? 'Insert XML into active editor cursor position' : 'Open a file in editor to insert'}
+                title={
+                  !activeTabOpen
+                    ? 'Open a file in editor to insert'
+                    : usesSampleChapter
+                      ? 'Insert the built-in sample chapter into the active editor'
+                      : 'Insert XML into active editor cursor position'
+                }
               >
                 {insertSuccess ? <Check className="w-4 h-4" /> : <FileCode className="w-4 h-4" />}
-                <span>{insertSuccess ? 'Inserted!' : 'Insert at Cursor'}</span>
+                <span>
+                  {insertSuccess
+                    ? 'Inserted!'
+                    : usesSampleChapter
+                      ? 'Insert sample chapter'
+                      : 'Insert at Cursor'}
+                </span>
               </button>
 
               <div className="h-px bg-zinc-200 dark:bg-zinc-800 my-1" />

@@ -13,10 +13,21 @@ export interface PreviewSnapshotEntry {
   };
 }
 
-export const formatPreviewSnapshotLabel = (snapshot: PreviewSnapshotEntry) => {
+const isSameDay = (a: Date, b: Date) =>
+  a.getFullYear() === b.getFullYear()
+  && a.getMonth() === b.getMonth()
+  && a.getDate() === b.getDate();
+
+/**
+ * Names a snapshot by time today, and by date and time on any other day, so two
+ * builds from different days can be told apart: "Snapshot • 3:42 PM" vs
+ * "Snapshot • Aug 3, 3:42 PM".
+ */
+export const formatPreviewSnapshotLabel = (snapshot: PreviewSnapshotEntry, now: Date = new Date()) => {
   const date = new Date(snapshot.createdAt);
-  const timeLabel = Number.isNaN(date.getTime())
-    ? snapshot.createdAt
-    : date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return `${snapshot.label} • ${timeLabel}`;
+  if (Number.isNaN(date.getTime())) return `${snapshot.label} • ${snapshot.createdAt}`;
+  const timeLabel = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (isSameDay(date, now)) return `${snapshot.label} • ${timeLabel}`;
+  const dateLabel = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${snapshot.label} • ${dateLabel}, ${timeLabel}`;
 };

@@ -6,6 +6,7 @@ import { getProofdeskDataPath } from '../utils/dataPaths.js';
 const SESSION_COOKIE_NAME = 'proofdesk_session';
 const OAUTH_STATE_COOKIE_NAME = 'proofdesk_oauth_state';
 const OAUTH_VERIFIER_COOKIE_NAME = 'proofdesk_oauth_verifier';
+const OAUTH_RETURN_COOKIE_NAME = 'proofdesk_oauth_return';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_SECONDS = 10 * 60;
 const SESSION_MAX_AGE_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
@@ -266,10 +267,13 @@ class AuthSessionStore {
     accessToken,
     mode = 'github',
     user = null,
+    scopes = [],
   }: {
     accessToken: string;
     mode?: string;
     user?: any;
+    /** OAuth scopes GitHub reported as granted; empty means read-only. */
+    scopes?: string[];
   }) {
     await this.ensureLoaded();
 
@@ -279,6 +283,7 @@ class AuthSessionStore {
       accessToken,
       mode,
       user,
+      scopes,
       createdAt: now,
       updatedAt: now,
     };
@@ -413,6 +418,44 @@ class AuthSessionStore {
 
   clearPkceVerifier(res: any, cookieName: string = OAUTH_VERIFIER_COOKIE_NAME) {
     return this.clearOAuthState(res, cookieName);
+  }
+
+  /**
+   * Remembers where to send the author after GitHub authorizes, so a
+   * mid-edit write-access upgrade returns to the open repository. The value is
+   * validated by the caller (`safeReturnPath`) before it reaches this method.
+   */
+  rememberOAuthReturn(res: any, returnTo: string | null) {
+    if (!returnTo) return;
+    const secure = process.env.PROOFDESK_SECURE_COOKIES === 'true';
+    res.append(
+      'Set-Cookie',
+      toCookieHeader(OAUTH_RETURN_COOKIE_NAME, returnTo, {
+        maxAge: OAUTH_STATE_TTL_SECONDS,
+        path: '/',
+        httpOnly: true,
+        sameSite: 'Lax',
+        secure,
+      }),
+    );
+  }
+
+  readAndClearOAuthReturn(req: any, res: any): string | null {
+    const cookies = parseCookies(req.headers.cookie || '');
+    const returnTo = cookies[OAUTH_RETURN_COOKIE_NAME] || null;
+    if (!returnTo) return null;
+    const secure = process.env.PROOFDESK_SECURE_COOKIES === 'true';
+    res.append(
+      'Set-Cookie',
+      toCookieHeader(OAUTH_RETURN_COOKIE_NAME, '', {
+        maxAge: 0,
+        path: '/',
+        httpOnly: true,
+        sameSite: 'Lax',
+        secure,
+      }),
+    );
+    return returnTo;
   }
 
   readOAuthState(req: any, cookieName: string = OAUTH_STATE_COOKIE_NAME) {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Sparkles, X } from 'lucide-react';
 
 interface WorkspaceNotice {
   tone: 'error' | 'success' | 'info';
@@ -11,16 +11,28 @@ interface WorkspaceNotice {
 
 interface WorkspaceNoticeBannerProps {
   notice: WorkspaceNotice | null;
+  /** Runs the notice's main action; used when the notice names only an action type. */
   onAction: () => void;
+  /**
+   * Runs the notice's main action when the notice carries its own closure
+   * (e.g. "retry loading this folder"). Takes precedence over `onAction`.
+   */
+  action?: () => void;
   onDismiss: () => void;
   /** An extra action shown before the main one, e.g. "Explain this error". */
   secondaryActionLabel?: string;
   onSecondaryAction?: () => void;
 }
 
+/**
+ * The single place save, build, load and export failures surface. It is a live
+ * region: an author using a screen reader is told that their work was not
+ * stored, which they would otherwise never learn while typing.
+ */
 const WorkspaceNoticeBanner: React.FC<WorkspaceNoticeBannerProps> = ({
   notice,
   onAction,
+  action,
   onDismiss,
   secondaryActionLabel,
   onSecondaryAction,
@@ -29,18 +41,28 @@ const WorkspaceNoticeBanner: React.FC<WorkspaceNoticeBannerProps> = ({
     return null;
   }
 
+  const isError = notice.tone === 'error';
+  const ToneIcon = isError ? AlertTriangle : notice.tone === 'success' ? CheckCircle2 : Info;
+  const runAction = action || onAction;
+
   return (
-    <div className={`border-b px-4 py-3 text-sm ${
-      notice.tone === 'error'
-        ? 'border-rose-900/50 bg-rose-950/70 text-rose-100'
-        : notice.tone === 'success'
-          ? 'border-emerald-900/50 bg-emerald-950/60 text-emerald-100'
-          : 'border-cyan-900/40 bg-slate-900/80 text-cyan-100'
-    }`}>
+    <div
+      // Errors interrupt; successes and hints wait their turn.
+      role={isError ? 'alert' : 'status'}
+      aria-live={isError ? 'assertive' : 'polite'}
+      aria-atomic="true"
+      className={`border-b px-4 py-3 text-sm ${
+        isError
+          ? 'border-rose-900/50 bg-rose-950/70 text-rose-100'
+          : notice.tone === 'success'
+            ? 'border-emerald-900/50 bg-emerald-950/60 text-emerald-100'
+            : 'border-cyan-900/40 bg-slate-900/80 text-cyan-100'
+      }`}
+    >
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <ToneIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
             <p className="font-medium">{notice.title}</p>
           </div>
           {notice.advice && (
@@ -67,7 +89,7 @@ const WorkspaceNoticeBanner: React.FC<WorkspaceNoticeBannerProps> = ({
           )}
           {notice.actionLabel && (
             <button
-              onClick={onAction}
+              onClick={runAction}
               className="rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15"
             >
               {notice.actionLabel}

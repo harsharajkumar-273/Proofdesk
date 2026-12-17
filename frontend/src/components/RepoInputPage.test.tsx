@@ -39,9 +39,51 @@ describe('RepoInputPage', () => {
     fireEvent.change(screen.getByTestId('repo-link-input'), {
       target: { value: 'not a repo' },
     });
+    expect(screen.getByTestId('open-workspace-submit')).toBeEnabled();
     fireEvent.click(screen.getByTestId('open-workspace-submit'));
 
-    expect(await screen.findByText(/invalid repository link/i)).toBeInTheDocument();
+    expect(await screen.findByText(/does not look like a github repository link/i)).toBeInTheDocument();
+  });
+
+  it('opens the workspace when Enter is pressed in the link field', async () => {
+    renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: /paste link/i }));
+    fireEvent.change(screen.getByTestId('repo-link-input'), {
+      target: { value: 'https://github.com/professor/linear-algebra' },
+    });
+    fireEvent.keyDown(screen.getByTestId('repo-link-input'), { key: 'Enter' });
+
+    expect(JSON.parse(sessionStorage.getItem('selectedRepo') || '{}')).toMatchObject({
+      fullName: 'professor/linear-algebra',
+    });
+    expect(navigateMock).toHaveBeenCalledWith('/editor?repo=professor%2Flinear-algebra');
+  });
+
+  it('accepts owner/repository typed into the search box', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => [],
+    }));
+
+    renderPage();
+    const submit = screen.getByTestId('open-workspace-submit');
+    expect(submit).toBeDisabled();
+
+    fireEvent.change(screen.getByTestId('repo-search-input'), {
+      target: { value: 'professor/linear-algebra' },
+    });
+    expect(submit).toBeEnabled();
+
+    fireEvent.keyDown(screen.getByTestId('repo-search-input'), { key: 'Enter' });
+
+    expect(JSON.parse(sessionStorage.getItem('selectedRepo') || '{}')).toMatchObject({
+      owner: 'professor',
+      name: 'linear-algebra',
+      fullName: 'professor/linear-algebra',
+    });
+    expect(navigateMock).toHaveBeenCalledWith('/editor?repo=professor%2Flinear-algebra');
   });
 
   it('runs repository search after the debounce interval', async () => {

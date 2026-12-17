@@ -5,6 +5,7 @@ import {
   Undo2, Loader2, X, AlertTriangle
 } from 'lucide-react';
 import { requestJson } from '../../utils/editorApi';
+import { useConfirmDialog } from '../ConfirmDialog';
 
 interface CommitInfo {
   hash: string;
@@ -39,6 +40,13 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
   const [visibleLineLimit, setVisibleLineLimit] = useState<number>(500);
   
   const [rollingBackFile, setRollingBackFile] = useState<string | null>(null);
+  /**
+   * A failed restore has to stay on screen: the author needs to know the file
+   * was left untouched, and the old `alert` box vanished on the next click.
+   */
+  const [rollbackError, setRollbackError] = useState<string | null>(null);
+
+  const { confirm, confirmDialog } = useConfirmDialog();
 
   const fetchCommits = useCallback(async () => {
     if (!sessionId) return;
@@ -93,11 +101,9 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
     }
   };
 
-  const handleRollback = async (commitSha: string, file: string) => {
-    const confirmed = window.confirm(`Are you sure you want to roll back "${file}" to commit ${commitSha.slice(0, 7)}? Unsaved local changes on this file will be lost.`);
-    if (!confirmed) return;
-
+  const runRollback = async (commitSha: string, file: string) => {
     setRollingBackFile(file);
+    setRollbackError(null);
     try {
       const data = await requestJson<{ success: boolean; status: unknown }>(
         `${apiUrl}/workspace/${sessionId}/git/commits/${commitSha}/rollback`,
@@ -114,13 +120,33 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
         setSelectedFileDiff(null);
         // Call callback to notify parent editor to update model
         await onRollbackSuccess(file);
+      } else {
+        setRollbackError(`Could not restore ${file}. The file was left as it was — try again in a moment.`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      alert(`Rollback failed: ${msg}`);
+      setRollbackError(`Could not restore ${file}: ${msg}. The file was left as it was, so nothing is lost.`);
     } finally {
       setRollingBackFile(null);
     }
+  };
+
+  const handleRollback = (commitSha: string, file: string) => {
+    confirm({
+      title: 'Restore this old version?',
+      message: (
+        <>
+          <span className="font-mono text-xs">{file}</span> goes back to how it looked in commit{' '}
+          <span className="font-mono text-xs">{commitSha.slice(0, 7)}</span>. Edits you have not saved
+          from this file are lost.
+        </>
+      ),
+      confirmLabel: 'Restore file',
+      tone: 'danger',
+      onConfirm: () => {
+        void runRollback(commitSha, file);
+      },
+    });
   };
 
   // Render a parsed git unified diff line-by-line with truncation for large files
@@ -184,6 +210,24 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
     );
   };
 
+  const rollbackErrorBanner = rollbackError ? (
+    <div
+      role="alert"
+      className="mx-3 mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs leading-relaxed text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300"
+    >
+      <AlertTriangle className="mt-0.5 w-3.5 h-3.5 flex-shrink-0" />
+      <p className="flex-1">{rollbackError}</p>
+      <button
+        type="button"
+        onClick={() => setRollbackError(null)}
+        aria-label="Dismiss the restore error"
+        className="p-0.5 rounded-md hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors"
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  ) : null;
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center h-full w-full py-8 text-center bg-white dark:bg-zinc-900">
@@ -214,16 +258,21 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
       <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex-shrink-0 bg-zinc-50/50 dark:bg-zinc-800/10">
         <div className="flex items-center gap-2">
           <History className="w-4 h-4 text-indigo-500" />
-          <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+          <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
             Revision History
           </span>
         </div>
       </div>
 
+      {/* Restore failures stay in the panel; the diff overlay shows its own copy of the same message. */}
+      {!selectedFileDiff && rollbackErrorBanner}
+      {/* Rendered here, and again inside the overlay, so the dialog always paints on top. */}
+      {!selectedFileDiff && confirmDialog}
+
       {/* Commit List Timeline */}
       <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
         {commits.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full gap-2 text-center text-zinc-400 dark:text-zinc-500 py-8">
+          <div className="flex flex-col items-center justify-center h-full gap-2 text-center text-zinc-500 dark:text-zinc-400 py-8">
             <GitCommit className="w-8 h-8 opacity-40" />
             <p className="text-xs italic">No revisions found.</p>
           </div>
@@ -248,12 +297,12 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
                     <span className="text-xs font-bold text-zinc-800 dark:text-zinc-250 leading-snug line-clamp-2">
                       {commit.subject}
                     </span>
-                    <span className="text-[10px] font-mono font-bold text-zinc-400 bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded flex-shrink-0">
+                    <span className="text-xs font-mono font-bold text-zinc-400 bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded flex-shrink-0">
                       {commit.shortHash}
                     </span>
                   </div>
 
-                  <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-[10px] text-zinc-400 dark:text-zinc-500 font-medium">
+                  <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400 font-medium">
                     <span className="flex items-center gap-1">
                       <User className="w-3.5 h-3.5" />
                       {commit.author}
@@ -274,7 +323,7 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
                 {isExpanded && (
                   <div className="border-t border-zinc-150 dark:border-zinc-850 p-2 bg-zinc-50/40 dark:bg-zinc-900/40 rounded-b-xl">
                     {commit.files.length === 0 ? (
-                      <p className="text-[10px] text-zinc-400 italic p-2">No modified files in this commit.</p>
+                      <p className="text-xs text-zinc-400 italic p-2">No modified files in this commit.</p>
                     ) : (
                       <div className="flex flex-col gap-1">
                         {commit.files.map((file) => (
@@ -284,7 +333,7 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
                           >
                             <div className="flex items-center gap-2 min-w-0 flex-1">
                               <FileCode className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
-                              <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-355 truncate" title={file}>
+                              <span className="text-xs font-medium text-zinc-600 dark:text-zinc-355 truncate" title={file}>
                                 {file.split('/').pop()}
                               </span>
                             </div>
@@ -292,7 +341,7 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
                             <div className="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                               <button
                                 onClick={() => void loadDiff(commit.hash, file)}
-                                className="px-2 py-0.5 text-[10px] font-bold text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/35 rounded-md transition-all flex items-center gap-1"
+                                className="px-2 py-0.5 text-xs font-bold text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/35 rounded-md transition-all flex items-center gap-1"
                                 title="Inspect Changes"
                               >
                                 <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -300,7 +349,7 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
                               </button>
                               <button
                                 onClick={() => void handleRollback(commit.hash, file)}
-                                className="px-2 py-0.5 text-[10px] font-bold text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/35 rounded-md transition-all flex items-center gap-1"
+                                className="px-2 py-0.5 text-xs font-bold text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/35 rounded-md transition-all flex items-center gap-1"
                                 title="Restore file to this state"
                               >
                                 <Undo2 className="w-3.5 h-3.5" />
@@ -330,7 +379,7 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
                   <ArrowLeftRight className="w-4 h-4 text-indigo-500" />
                   Diff: {selectedFileDiff.file.split('/').pop()}
                 </h3>
-                <p className="text-[10px] text-zinc-400 dark:text-zinc-500 font-mono mt-0.5">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono mt-0.5">
                   Commit {selectedFileDiff.commitSha.slice(0, 8)}
                 </p>
               </div>
@@ -343,6 +392,8 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
             </div>
 
             {/* Modal Content / Diff Viewer */}
+            {rollbackErrorBanner}
+            {confirmDialog}
             <div className="flex-1 overflow-auto bg-zinc-950 min-h-[250px]">
               {diffLoading ? (
                 <div className="flex flex-col items-center justify-center h-full min-h-[250px]">
@@ -361,7 +412,7 @@ export const EditorHistoryPane: React.FC<EditorHistoryPaneProps> = ({
 
             {/* Modal Footer */}
             <div className="px-5 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/10 flex items-center justify-between flex-shrink-0">
-              <span className="text-[10px] text-zinc-400 dark:text-zinc-500 italic">
+              <span className="text-xs text-zinc-500 dark:text-zinc-400 italic">
                 Double check the diff before restoring to prevent accidental overwrite.
               </span>
               <div className="flex items-center gap-2">

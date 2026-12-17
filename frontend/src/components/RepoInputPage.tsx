@@ -162,13 +162,41 @@ const RepoInputPage: React.FC = () => {
     setError("");
   };
 
+  // A repository in search mode can come from the list or from typing
+  // "owner/repo" directly, so nobody has to click a row to continue.
+  const resolveSearchSelection = (): Repository | ParsedRepositorySelection | null => {
+    const typed = searchQuery.trim();
+    if (selectedRepo && typed.toLowerCase() === selectedRepo.full_name.toLowerCase()) return selectedRepo;
+    return extractRepoFromLink(typed);
+  };
+
+  const canOpenWorkspace = inputMode === 'search'
+    ? resolveSearchSelection() !== null
+    : repoLink.trim().length > 0;
+
+  // Enter in either repository field opens the workspace, exactly like the
+  // button. The form gives that behaviour to browsers and screen readers; this
+  // handler also covers the cases where a key press never becomes a submit.
+  const handleRepoFormSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isLoading) return;
+    void handleOpenWorkspace();
+  };
+
+  const handleRepoFieldKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (isLoading) return;
+    void handleOpenWorkspace();
+  };
+
   const handleOpenWorkspace = async () => {
-    const targetRepo = inputMode === 'search' ? selectedRepo : extractRepoFromLink(repoLink);
+    const targetRepo = inputMode === 'search' ? resolveSearchSelection() : extractRepoFromLink(repoLink);
 
     if (!targetRepo) {
-      setError(inputMode === 'search' 
-        ? "Please select a repository from the search results." 
-        : "Invalid repository link. Please enter a GitHub repository link (e.g., https://github.com/owner/repo).");
+      setError(inputMode === 'search'
+        ? "Choose a repository from the list, or type it as owner/repository (for example, professor/linear-algebra)."
+        : "This does not look like a GitHub repository link. Paste something like https://github.com/owner/repository.");
       return;
     }
 
@@ -268,7 +296,9 @@ const RepoInputPage: React.FC = () => {
               <div className="space-y-6">
                 <div className="flex p-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl border border-zinc-200 dark:border-zinc-700">
                   <button
+                    type="button"
                     onClick={() => setInputMode('search')}
+                    aria-pressed={inputMode === 'search'}
                     className={`flex-1 py-2.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all ${
                       inputMode === 'search'
                         ? 'bg-white dark:bg-zinc-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
@@ -278,7 +308,9 @@ const RepoInputPage: React.FC = () => {
                     Search
                   </button>
                   <button
+                    type="button"
                     onClick={() => setInputMode('link')}
+                    aria-pressed={inputMode === 'link'}
                     className={`flex-1 py-2.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all ${
                       inputMode === 'link'
                         ? 'bg-white dark:bg-zinc-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
@@ -289,96 +321,110 @@ const RepoInputPage: React.FC = () => {
                   </button>
                 </div>
 
-                {inputMode === 'search' ? (
-                  <div className="relative" ref={searchRef}>
+                <form className="space-y-6" onSubmit={handleRepoFormSubmit} noValidate>
+                  {inputMode === 'search' ? (
+                    <div className="relative" ref={searchRef}>
+                      <div className="relative group">
+                        <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400 group-focus-within:text-indigo-500 transition-colors" aria-hidden="true" />
+                        <input
+                          data-testid="repo-search-input"
+                          type="text"
+                          aria-label="Search your GitHub repositories"
+                          placeholder="Search your GitHub repositories..."
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          onKeyDown={handleRepoFieldKeyDown}
+                          className="w-full pl-11 pr-4 py-3.5 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-2xl text-sm font-medium text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500/50 outline-none transition-all"
+                        />
+                      </div>
+
+                      {showDropdown && (
+                        <div className="absolute top-full left-0 right-0 mt-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-200 origin-top">
+                          {isSearching ? (
+                            <div className="p-8 text-center">
+                              <div className="w-8 h-8 border-2 border-zinc-200 border-t-indigo-600 rounded-full animate-spin mx-auto mb-3" />
+                              <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest">Searching GitHub...</p>
+                            </div>
+                          ) : searchResults.length === 0 ? (
+                            <div className="p-8 text-center">
+                              <p className="text-sm text-zinc-500 dark:text-zinc-400 italic">No repositories found for "{searchQuery}"</p>
+                            </div>
+                          ) : (
+                            <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+                              {searchResults.map((repo) => (
+                                <button
+                                  key={repo.id}
+                                  type="button"
+                                  onClick={() => handleSelectRepo(repo)}
+                                  className="w-full flex items-center gap-3 p-3 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-xl transition-colors text-left group"
+                                >
+                                  <div className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0 group-hover:bg-indigo-100 dark:group-hover:bg-indigo-900/40 transition-colors">
+                                    <FolderOpen className="w-4 h-4 text-zinc-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400" />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate">{repo.full_name}</div>
+                                    <div className="text-[10px] text-zinc-400 font-medium uppercase tracking-tight truncate">{repo.description || 'No description provided'}</div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0 px-2 py-1 rounded-md bg-zinc-50 dark:bg-zinc-800 text-[10px] font-bold text-zinc-500">
+                                    <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
+                                    {repo.stargazers_count}
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
                     <div className="relative group">
-                      <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400 group-focus-within:text-indigo-500 transition-colors" />
+                      <LinkIcon className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400 group-focus-within:text-indigo-500 transition-colors" aria-hidden="true" />
                       <input
-                        data-testid="repo-search-input"
+                        data-testid="repo-link-input"
                         type="text"
-                        placeholder="Search your GitHub repositories..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
+                        aria-label="GitHub repository link"
+                        placeholder="https://github.com/owner/repository"
+                        value={repoLink}
+                        onChange={(e) => setRepoLink(e.target.value)}
+                        onKeyDown={handleRepoFieldKeyDown}
                         className="w-full pl-11 pr-4 py-3.5 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-2xl text-sm font-medium text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500/50 outline-none transition-all"
                       />
                     </div>
-
-                    {showDropdown && (
-                      <div className="absolute top-full left-0 right-0 mt-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-200 origin-top">
-                        {isSearching ? (
-                          <div className="p-8 text-center">
-                            <div className="w-8 h-8 border-2 border-zinc-200 border-t-indigo-600 rounded-full animate-spin mx-auto mb-3" />
-                            <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest">Searching GitHub...</p>
-                          </div>
-                        ) : searchResults.length === 0 ? (
-                          <div className="p-8 text-center">
-                            <p className="text-sm text-zinc-500 dark:text-zinc-400 italic">No repositories found for "{searchQuery}"</p>
-                          </div>
-                        ) : (
-                          <div className="max-h-80 overflow-y-auto p-2 space-y-1">
-                            {searchResults.map((repo) => (
-                              <button
-                                key={repo.id}
-                                onClick={() => handleSelectRepo(repo)}
-                                className="w-full flex items-center gap-3 p-3 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-xl transition-colors text-left group"
-                              >
-                                <div className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0 group-hover:bg-indigo-100 dark:group-hover:bg-indigo-900/40 transition-colors">
-                                  <FolderOpen className="w-4 h-4 text-zinc-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400" />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate">{repo.full_name}</div>
-                                  <div className="text-[10px] text-zinc-400 font-medium uppercase tracking-tight truncate">{repo.description || 'No description provided'}</div>
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0 px-2 py-1 rounded-md bg-zinc-50 dark:bg-zinc-800 text-[10px] font-bold text-zinc-500">
-                                  <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
-                                  {repo.stargazers_count}
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="relative group">
-                    <LinkIcon className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400 group-focus-within:text-indigo-500 transition-colors" />
-                    <input
-                      data-testid="repo-link-input"
-                      type="text"
-                      placeholder="https://github.com/owner/repository"
-                      value={repoLink}
-                      onChange={(e) => setRepoLink(e.target.value)}
-                      className="w-full pl-11 pr-4 py-3.5 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-2xl text-sm font-medium text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500/50 outline-none transition-all"
-                    />
-                  </div>
-                )}
-
-                {error && (
-                  <div className="p-4 rounded-xl bg-rose-50 border border-rose-100 text-rose-600 text-xs font-bold flex items-center gap-2 dark:bg-rose-950/20 dark:border-rose-900/50">
-                    <div className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
-                    {error}
-                  </div>
-                )}
-
-                <button
-                  data-testid="open-workspace-submit"
-                  onClick={handleOpenWorkspace}
-                  disabled={isLoading || (inputMode === 'search' && !selectedRepo) || (inputMode === 'link' && !repoLink)}
-                  className="w-full py-4 rounded-2xl bg-indigo-600 text-white font-bold shadow-xl shadow-indigo-200 dark:shadow-none hover:bg-indigo-700 transition-all active:scale-[0.98] flex items-center justify-center gap-3 disabled:opacity-50 disabled:grayscale disabled:pointer-events-none"
-                >
-                  {isLoading ? (
-                    <>
-                      <div className="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
-                      <span className="text-sm">Opening workspace…</span>
-                    </>
-                  ) : (
-                    <>
-                      <Layers3 className="w-5 h-5" />
-                      <span className="text-sm">Open workspace</span>
-                    </>
                   )}
-                </button>
+
+                  {inputMode === 'search' && (
+                    <p className="text-[11px] leading-relaxed text-zinc-400 dark:text-zinc-500">
+                      Pick your repository from the list, or type it as owner/repository (for example,
+                      professor/linear-algebra) and press Enter.
+                    </p>
+                  )}
+
+                  {error && (
+                    <div className="p-4 rounded-xl bg-rose-50 border border-rose-100 text-rose-600 text-xs font-bold flex items-center gap-2 dark:bg-rose-950/20 dark:border-rose-900/50">
+                      <div className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                      {error}
+                    </div>
+                  )}
+
+                  <button
+                    data-testid="open-workspace-submit"
+                    type="submit"
+                    disabled={isLoading || !canOpenWorkspace}
+                    className="w-full py-4 rounded-2xl bg-indigo-600 text-white font-bold shadow-xl shadow-indigo-200 dark:shadow-none hover:bg-indigo-700 transition-all active:scale-[0.98] flex items-center justify-center gap-3 disabled:opacity-50 disabled:grayscale disabled:pointer-events-none"
+                  >
+                    {isLoading ? (
+                      <>
+                        <div className="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                        <span className="text-sm">Opening workspace…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Layers3 className="w-5 h-5" />
+                        <span className="text-sm">Open workspace</span>
+                      </>
+                    )}
+                  </button>
+                </form>
               </div>
             </div>
 
@@ -430,6 +476,14 @@ const RepoInputPage: React.FC = () => {
                     placeholder="6-character code"
                     value={teamCode}
                     onChange={(e) => setTeamCode(e.target.value.toUpperCase())}
+                    // Same reflex as the repository field: a six-character code
+                    // and Enter should join, without reaching for the button.
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && teamCode.length >= 6 && !isJoiningTeam) {
+                        e.preventDefault();
+                        void handleJoinTeam();
+                      }
+                    }}
                     className="w-full px-4 py-5 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-2xl text-2xl font-black text-center text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 placeholder:text-base placeholder:font-medium placeholder:tracking-normal focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500/50 outline-none transition-all tracking-[0.5em]"
                   />
                 </div>

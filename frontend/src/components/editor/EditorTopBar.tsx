@@ -1,11 +1,12 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { reopenOnboardingTour } from '../OnboardingTour';
 import {
   ArrowLeft,
   ChevronDown,
   Download,
   FileText,
   FolderTree,
-  Layers,
+  HelpCircle,
   LogOut,
   Play,
   RefreshCw,
@@ -52,8 +53,6 @@ interface EditorTopBarProps {
   saving: boolean;
   unsavedCount: number;
   compileRepository: () => void;
-  compileSectionById?: () => void;
-  activeSectionXmlId?: string | null;
   compiling: boolean;
   collaborationEnabled: boolean;
   switchToSoloMode: () => void;
@@ -88,8 +87,6 @@ const EditorTopBar: React.FC<EditorTopBarProps> = ({
   saving,
   unsavedCount,
   compileRepository,
-  compileSectionById,
-  activeSectionXmlId,
   compiling,
   collaborationEnabled,
   switchToSoloMode,
@@ -108,7 +105,21 @@ const EditorTopBar: React.FC<EditorTopBarProps> = ({
   navigateToRepoInput,
   splitView,
   toggleSplitView,
-}) => (
+}) => {
+  const [repoFilter, setRepoFilter] = useState('');
+
+  // The filter is a way to find one repository in this list, not a setting, so
+  // the next time the switcher opens it shows everything again.
+  useEffect(() => {
+    if (!showRepoSwitcher) setRepoFilter('');
+  }, [showRepoSwitcher]);
+
+  const normalizedFilter = repoFilter.trim().toLowerCase();
+  const filteredRepos = normalizedFilter
+    ? userRepos.filter((repoItem) => repoItem.full_name.toLowerCase().includes(normalizedFilter))
+    : userRepos;
+
+  return (
   <header className="glass-header z-40 flex min-h-14 flex-wrap items-center justify-between gap-2 px-2 py-2 sm:h-14 sm:flex-nowrap sm:px-4 sm:py-0">
     <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
       <button
@@ -141,10 +152,13 @@ const EditorTopBar: React.FC<EditorTopBarProps> = ({
           <div className="absolute top-full left-0 mt-2 w-[min(20rem,calc(100vw-1rem))] bg-white border border-zinc-200 rounded-xl shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-200 origin-top-left">
             <div className="p-3 border-b border-zinc-100 bg-zinc-50/50">
               <div className="flex items-center gap-2 px-2 py-1.5 bg-white border border-zinc-200 rounded-lg shadow-sm">
-                <Search className="w-3.5 h-3.5 text-zinc-400" />
+                <Search className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
                 <input
                   type="text"
+                  value={repoFilter}
+                  onChange={(event) => setRepoFilter(event.target.value)}
                   placeholder="Filter repositories..."
+                  aria-label="Filter repositories by name"
                   className="flex-1 bg-transparent text-xs outline-none text-zinc-900"
                   autoFocus
                 />
@@ -155,14 +169,20 @@ const EditorTopBar: React.FC<EditorTopBarProps> = ({
                 <div className="px-3 py-8 text-center">
                   <p className="text-xs text-zinc-400 italic">No repositories found</p>
                 </div>
+              ) : filteredRepos.length === 0 ? (
+                <div className="px-3 py-8 text-center">
+                  <p className="text-xs text-zinc-400 italic">No repositories match “{repoFilter.trim()}”</p>
+                  <p className="mt-1 text-[11px] text-zinc-400">Try a shorter name, or clear the filter to see all your repositories.</p>
+                </div>
               ) : (
-                userRepos.map((repoItem) => (
+                filteredRepos.map((repoItem) => (
                   <button
                     key={repoItem.id}
                     onClick={() => switchRepository(repoItem)}
+                    aria-label={`Switch to ${repoItem.full_name}`}
                     className="w-full text-left px-3 py-2 hover:bg-indigo-50 hover:text-indigo-700 rounded-lg text-xs font-medium text-zinc-600 flex items-center transition-colors group/item"
                   >
-                    <FolderTree className="w-3.5 h-3.5 mr-2 text-zinc-300 group-hover/item:text-indigo-400" />
+                    <FolderTree className="w-3.5 h-3.5 mr-2 text-zinc-300 group-hover/item:text-indigo-400" aria-hidden="true" />
                     <span className="truncate">{repoItem.full_name}</span>
                   </button>
                 ))
@@ -218,6 +238,13 @@ const EditorTopBar: React.FC<EditorTopBarProps> = ({
         onClick={openSaveReview}
         disabled={saving || unsavedCount === 0}
         aria-label={unsavedCount > 0 ? `Save All (${unsavedCount})` : 'Save All'}
+        title={
+          saving
+            ? 'Saving your changes…'
+            : unsavedCount > 0
+              ? `Save ${unsavedCount} changed file${unsavedCount === 1 ? '' : 's'} (Ctrl/Cmd+S)`
+              : 'Nothing to save: every open file matches the last saved version'
+        }
         className="btn-primary h-9 flex-shrink-0 px-3 py-1.5 !bg-zinc-900 hover:!bg-zinc-800 sm:px-4"
       >
         <Save className="w-3.5 h-3.5" />
@@ -229,6 +256,11 @@ const EditorTopBar: React.FC<EditorTopBarProps> = ({
         onClick={compileRepository}
         disabled={compiling}
         aria-label={compiling ? 'Building' : 'Build Preview'}
+        title={
+          compiling
+            ? 'Building the whole book on the server'
+            : 'Build the whole book on the server. The preview pane can also render a quick in-browser draft.'
+        }
         className="btn-primary h-9 flex-shrink-0 px-3 py-1.5 sm:px-4"
       >
         {compiling ? (
@@ -238,19 +270,6 @@ const EditorTopBar: React.FC<EditorTopBarProps> = ({
         )}
         <span className="hidden text-xs font-bold md:inline">{compiling ? 'Building' : 'Build Preview'}</span>
       </button>
-
-      {compileSectionById && activeSectionXmlId && (
-        <button
-          onClick={compileSectionById}
-          disabled={compiling}
-          aria-label="Section"
-          className="h-9 flex-shrink-0 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 bg-indigo-50 text-indigo-700 border border-indigo-100 hover:bg-indigo-100 disabled:opacity-40 disabled:cursor-not-allowed"
-          title={`Rebuild only "${activeSectionXmlId}" section (faster)`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">Section</span>
-        </button>
-      )}
 
       <button
         onClick={onExportZip}
@@ -324,6 +343,17 @@ const EditorTopBar: React.FC<EditorTopBarProps> = ({
               <div className="text-xs text-zinc-500 truncate mt-0.5">{userData?.email || 'Signed in'}</div>
             </div>
             <div className="p-1">
+              {/* The tour can be dismissed and, until now, never seen again. */}
+              <button
+                onClick={() => {
+                  setProfileDropdownOpen(false);
+                  reopenOnboardingTour();
+                }}
+                className="w-full text-left px-3 py-2 hover:bg-indigo-50 hover:text-indigo-700 rounded-lg text-xs font-bold text-zinc-600 flex items-center transition-colors group/tour"
+              >
+                <HelpCircle className="w-3.5 h-3.5 mr-2 text-zinc-400 group-hover/tour:text-indigo-400" />
+                Show the tour again
+              </button>
               <button
                 onClick={onLogout}
                 className="w-full text-left px-3 py-2 hover:bg-rose-50 hover:text-rose-600 rounded-lg text-xs font-bold text-zinc-600 flex items-center transition-colors group/logout"
@@ -337,6 +367,7 @@ const EditorTopBar: React.FC<EditorTopBarProps> = ({
       </div>
     </div>
   </header>
-);
+  );
+};
 
 export default EditorTopBar;

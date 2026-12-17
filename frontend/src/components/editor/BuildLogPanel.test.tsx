@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EditorApiError } from '../../utils/editorApi';
 import BuildLogPanel from './BuildLogPanel';
@@ -27,14 +27,27 @@ class FakeEventSource {
   close() {}
 }
 
-const finishBuild = (result: Record<string, unknown>, lines: string[] = []) => {
-  const source = FakeEventSource.instances[0];
+const finishBuild = (result: Record<string, unknown>, lines: string[] = [], index = 0) => {
+  const source = FakeEventSource.instances[index];
   act(() => {
     lines.forEach((line) =>
       source.onmessage?.({ data: JSON.stringify({ line, stream: 'stderr' }) } as MessageEvent),
     );
     source.listeners.done({ data: JSON.stringify(result) } as MessageEvent);
   });
+};
+
+const emitLine = (line: string, index = 0) => {
+  const source = FakeEventSource.instances[index];
+  act(() => {
+    source.onmessage?.({ data: JSON.stringify({ line, stream: 'stdout' }) } as MessageEvent);
+  });
+};
+
+/** jsdom does no layout, so the log's scroll geometry has to be supplied. */
+const makeScrollable = (element: HTMLElement, scrollHeight: number, clientHeight: number) => {
+  Object.defineProperty(element, 'scrollHeight', { value: scrollHeight, configurable: true });
+  Object.defineProperty(element, 'clientHeight', { value: clientHeight, configurable: true });
 };
 
 const explanation = {
@@ -159,5 +172,107 @@ describe('BuildLogPanel', () => {
 
     expect(await screen.findByText('A tag is not closed.')).toBeInTheDocument();
     expect(requestJson).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the connection was lost when the stream never arrives, and reconnects on request', async () => {
+    renderPanel();
+    expect(screen.getByText('Building…')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    act(() => {
+      FakeEventSource.instances[0].onerror?.();
+    });
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/lost the connection to the build/i);
+    expect(screen.getByText(/may still be running on the server/i)).toBeInTheDocument();
+    // The elapsed timer stays, so a long build is still honest about the wait.
+    expect(screen.getByText('0s')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /reconnect/i }));
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(screen.queryByText(/lost the connection to the build/i)).toBeNull();
+
+    emitLine('Building the book', 1);
+    expect(screen.getByText('Building the book', { selector: 'div' })).toBeInTheDocument();
+
+    // The new stream can finish the build normally.
+    finishBuild({ success: true }, [], 1);
+    expect(screen.getByText('Build complete')).toBeInTheDocument();
+  });
+
+  it('mentions the stage the build has reached when the log says so', () => {
+    renderPanel();
+    emitLine('✓ Found SConstruct - running scons...');
+    expect(screen.getByText('Building the book')).toBeInTheDocument();
+  });
+
+  it('closes on Escape', async () => {
+    const onClose = vi.fn();
+    renderPanel({ onClose });
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves focus into the dialog and hands it back when the panel closes', () => {
+    const opener = document.createElement('button');
+    opener.textContent = 'Open build log';
+    document.body.appendChild(opener);
+    opener.focus();
+
+    const { unmount } = renderPanel();
+
+    expect(screen.getByRole('dialog')).toHaveFocus();
+
+    unmount();
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
+
+  it('keeps Tab inside the dialog', async () => {
+    renderPanel({ onCancel: vi.fn() });
+    const close = screen.getByRole('button', { name: /close build log/i });
+    close.focus();
+
+    await userEvent.keyboard('{Tab}');
+    expect(screen.getByRole('button', { name: /cancel build/i })).toHaveFocus();
+
+    await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(close).toHaveFocus();
+  });
+
+  it('offers cancel only while the build runs and only when it can cancel', async () => {
+    const first = renderPanel();
+    expect(screen.queryByRole('button', { name: /cancel build/i })).toBeNull();
+    first.unmount();
+
+    const onCancel = vi.fn();
+    renderPanel({ onCancel });
+    await userEvent.click(screen.getByRole('button', { name: /cancel build/i }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    finishBuild({ success: true }, [], 1);
+    expect(screen.queryByRole('button', { name: /cancel build/i })).toBeNull();
+  });
+
+  it('stops following the log when the author scrolls up, until they jump back', () => {
+    renderPanel();
+    const log = screen.getByTestId('build-log-output');
+    makeScrollable(log, 1000, 200);
+    const scrollIntoView = vi.mocked(Element.prototype.scrollIntoView);
+    expect(screen.queryByRole('button', { name: /jump to latest/i })).toBeNull();
+
+    log.scrollTop = 0;
+    fireEvent.scroll(log);
+    expect(screen.getByRole('button', { name: /jump to latest/i })).toBeInTheDocument();
+
+    // A new line must not yank the author away from the error they are reading.
+    scrollIntoView.mockClear();
+    emitLine('source/ch1.xml:42: tag mismatch');
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(screen.getByText('source/ch1.xml:42: tag mismatch')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /jump to latest/i }));
+    expect(screen.queryByRole('button', { name: /jump to latest/i })).toBeNull();
+    expect(scrollIntoView).toHaveBeenCalled();
   });
 });

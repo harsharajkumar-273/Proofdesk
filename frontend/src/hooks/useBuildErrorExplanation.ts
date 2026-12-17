@@ -15,6 +15,12 @@ export type ExplanationFeedback = 'none' | 'helpful' | 'not_helpful';
 
 const GENERIC_ERROR = 'Could not get an explanation right now. Please try again.';
 
+/**
+ * Shown in place of the "Explain this error" button when the server has no AI
+ * key configured. The control stays where it is, disabled, with this reason.
+ */
+export const EXPLANATION_UNAVAILABLE_REASON = 'Explanation is not available on this server';
+
 const messageFor = (error: unknown): string => {
   if (error instanceof EditorApiError) {
     if (error.status === 429) return 'Too many explanation requests. Please wait a few minutes and try again.';
@@ -29,8 +35,9 @@ const messageFor = (error: unknown): string => {
 /**
  * Asks the server to explain the session's last failed build in plain English.
  * The server reads the build log itself, so nothing but the session id is sent.
- * `unavailable` becomes true when the server has no AI key configured, so the
- * UI can hide the feature instead of offering a button that cannot work.
+ * `unavailable` becomes true when the server has no AI key configured, and stays
+ * true: the UI keeps a disabled control with `unavailableReason` rather than
+ * silently removing the button after the author clicked it.
  */
 export function useBuildErrorExplanation(apiUrl: string, sessionId: string) {
   const [status, setStatus] = useState<ExplanationStatus>('idle');
@@ -38,6 +45,7 @@ export function useBuildErrorExplanation(apiUrl: string, sessionId: string) {
   const [explanationId, setExplanationId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [unavailable, setUnavailable] = useState(false);
+  const [unavailableReason, setUnavailableReason] = useState<string>('');
   const [feedback, setFeedback] = useState<ExplanationFeedback>('none');
 
   const mountedRef = useRef(true);
@@ -55,7 +63,9 @@ export function useBuildErrorExplanation(apiUrl: string, sessionId: string) {
   const endpoint = `${apiUrl}/build/explain-error/${encodeURIComponent(sessionId)}`;
 
   const explain = useCallback(async () => {
-    if (inFlightRef.current || !sessionId) return;
+    // Nothing to ask for without a session, and no point asking a server that
+    // has already said it cannot explain anything.
+    if (inFlightRef.current || !sessionId || unavailable) return;
     inFlightRef.current = true;
     const generation = generationRef.current;
     setStatus('loading');
@@ -81,6 +91,7 @@ export function useBuildErrorExplanation(apiUrl: string, sessionId: string) {
       if (!mountedRef.current || generation !== generationRef.current) return;
       if (error instanceof EditorApiError && error.code === 'ai_not_configured') {
         setUnavailable(true);
+        setUnavailableReason(EXPLANATION_UNAVAILABLE_REASON);
         setStatus('idle');
         return;
       }
@@ -89,9 +100,13 @@ export function useBuildErrorExplanation(apiUrl: string, sessionId: string) {
     } finally {
       inFlightRef.current = false;
     }
-  }, [endpoint, sessionId]);
+  }, [endpoint, sessionId, unavailable]);
 
-  /** Forgets the current explanation, e.g. because a newer build replaced the one it explained. */
+  /**
+   * Forgets the current explanation, e.g. because a newer build replaced the one
+   * it explained. `unavailable` is deliberately kept: a server without an AI key
+   * does not gain one when the author builds again.
+   */
   const reset = useCallback(() => {
     generationRef.current += 1;
     inFlightRef.current = false;
@@ -130,6 +145,8 @@ export function useBuildErrorExplanation(apiUrl: string, sessionId: string) {
     explanation,
     errorMessage,
     unavailable,
+    /** Plain-English reason to show beside a disabled control; empty when the feature works. */
+    unavailableReason,
     feedback,
     canSendFeedback: Boolean(explanationId),
     explain,

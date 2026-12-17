@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   BookOpenText,
@@ -79,7 +79,6 @@ const STEPS = [
 ];
 
 const LandingPage: React.FC<LandingPageProps> = ({ hasWorkspaceAccess, entryNotice = null }) => {
-  const navigate = useNavigate();
   const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:4000';
   const showLocalTestAccess = isLocalTestModeEnabled();
 
@@ -88,18 +87,14 @@ const LandingPage: React.FC<LandingPageProps> = ({ hasWorkspaceAccess, entryNoti
     if (hasWorkspaceAccess) prefetchEditor();
   }, [hasWorkspaceAccess]);
 
+  /**
+   * The demo is a prebuilt textbook served read-only at /demo. It deliberately
+   * does not open the editor: the editor needs a workspace session, which a
+   * visitor who has not signed in does not have — that is why this button used
+   * to look like it did nothing.
+   */
   const handleStartDemo = () => {
-    sessionStorage.setItem('standaloneDemo', 'true');
-    sessionStorage.setItem('selectedRepo', JSON.stringify({
-      owner: 'demo',
-      name: 'pretext-sandbox',
-      fullName: 'demo/pretext-sandbox',
-      defaultBranch: 'main'
-    }));
-    // A full navigation, not navigate(): App only reads the demo flag when it
-    // mounts, so a client-side route change would hit the access guard on
-    // /editor and bounce straight back to the landing page.
-    window.location.assign('/editor?demo=true');
+    window.location.assign('/demo');
   };
 
   return (
@@ -214,7 +209,20 @@ const LandingPage: React.FC<LandingPageProps> = ({ hasWorkspaceAccess, entryNoti
             <p className="mt-4 text-xs text-zinc-400">Free to use · No credit card · Sign in with GitHub</p>
             {!hasWorkspaceAccess && (
               <p className="mt-1 text-xs text-zinc-400">
-                Sign-in requests access to your public repositories only.{' '}
+                {/* Said plainly, because GitHub's own wording ("read and write all
+                    public and private repositories") is what puts people off. */}
+                Sign-in asks for <em>read-only</em> access to your public repositories.
+                Opening, editing, building, the accessibility audit and saving all happen
+                in your own workspace, so none of it needs write access — Proofdesk asks
+                for that only when you first push a branch back to GitHub. It cannot see
+                private repositories unless you ask, and it never sees your password.{' '}
+                <a
+                  href={`${backendUrl}/auth/github?access=public`}
+                  className="underline hover:text-zinc-600 dark:hover:text-zinc-200"
+                >
+                  Allow saving to GitHub now
+                </a>{' '}
+                ·{' '}
                 <a
                   href={`${backendUrl}/auth/github?access=private`}
                   className="underline hover:text-zinc-600 dark:hover:text-zinc-200"
@@ -393,12 +401,16 @@ const LandingPage: React.FC<LandingPageProps> = ({ hasWorkspaceAccess, entryNoti
                 >
                   <Github className="w-5 h-5" /> Sign in with GitHub
                 </a>
-                <Link
-                  to="/demo"
+                <button
+                  type="button"
+                  data-testid="footer-demo-cta"
+                  onClick={handleStartDemo}
+                  onMouseEnter={prefetchEditor}
+                  onFocus={prefetchEditor}
                   className="flex items-center gap-2 px-7 py-3.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-base transition-all shadow active:scale-[0.98]"
                 >
-                  <Play className="w-4 h-4" /> Try Demo
-                </Link>
+                  <Play className="w-4 h-4" aria-hidden="true" /> Try Demo
+                </button>
               </>
             )}
           </div>

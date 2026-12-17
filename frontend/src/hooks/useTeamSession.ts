@@ -8,6 +8,17 @@ import { setTeamSession as saveTeamSessionToStorage } from '../utils/workspaceSt
 
 const NOTICE_DURATION_MS = 2500;
 
+/**
+ * Resolves `true` when the code reached the clipboard and `false` when the
+ * browser refused, in which case a notice asks the author to select the code in
+ * the toolbar. The second signature keeps the toolbar happy: it ignores the
+ * result, and a plain `() => Promise<void>` prop cannot accept a boolean back.
+ */
+export interface CopyTeamInviteCode {
+  (): Promise<boolean>;
+  (): Promise<void>;
+}
+
 interface UseTeamSessionOptions<TRepo> {
   repo: TRepo | null;
   user: { login?: string; name?: string } | null;
@@ -58,22 +69,25 @@ export function useTeamSession<TRepo>({ repo, user, request, onCreateError, onCr
     }, NOTICE_DURATION_MS);
   }, []);
 
-  const copyTeamInviteCode = useCallback(async () => {
+  const copyTeamInviteCode = useCallback(async (): Promise<boolean> => {
     const code = latest.current.teamSession?.code;
-    if (!code) return;
+    if (!code) return false;
 
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(code);
         showTeamNotice('Invite code copied');
-        return;
+        return true;
       }
     } catch (error) {
       console.error('Failed to copy invite code:', error);
     }
 
-    window.prompt('Copy this invite code', code);
-  }, [showTeamNotice]);
+    // No clipboard access (blocked browser, plain http): point at the code the
+    // toolbar already shows instead of opening a native prompt.
+    showTeamNotice('Could not copy the code for you — select the code in the toolbar and copy it.');
+    return false;
+  }, [showTeamNotice]) as CopyTeamInviteCode;
 
   const createTeamSession = useCallback(async () => {
     const { repo: currentRepo, user: currentUser, request: send } = latest.current;

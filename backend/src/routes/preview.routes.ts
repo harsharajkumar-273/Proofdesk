@@ -121,11 +121,22 @@ export const createPreviewRouter = (): Router => {
     const session = await authSessionStore.getSessionFromRequest(req);
     const login = session?.user?.login;
 
+    // The demo build is the published, public textbook that the landing page
+    // offers before anyone signs in. It is prewarmed by the operator (see
+    // BuildExecutor.prewarm), contains no user data, and is read-only here.
+    const demoSession = buildExecutor.getSession(sessionId);
+    if (demoSession?.isDemo) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return res.status(403).send('The demo is read-only');
+      }
+      return next();
+    }
+
     if (!login) {
       return res.status(401).send('Authentication required');
     }
 
-    const buildSession = buildExecutor.getSession(sessionId);
+    const buildSession = demoSession;
 
     // An unresolvable session is refused rather than waved through.
     //
