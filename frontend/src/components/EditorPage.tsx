@@ -87,6 +87,8 @@ import { useTeamSession } from '../hooks/useTeamSession';
 import { summarizeUnsavedTabs, type TabChangeSummary } from '../utils/editorDiff';
 import { isPreTeXtFile } from '../utils/pretexPreview';
 import { explainXmlError } from '../utils/xmlErrorExplainer';
+import { useSectionFollow } from '../hooks/useSectionFollow';
+import { describeFollow } from '../utils/sectionFocus';
 import { GOTO_SOURCE_MESSAGE, HIGHLIGHT_LINE_MESSAGE } from '../utils/wasmCompiler';
 import { isMathValidatableFile, validateMathInBuffer } from '../utils/mathValidator';
 import { isPtxFile, validatePtxBuffer } from '../utils/pretexValidator';
@@ -2831,6 +2833,45 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     activeSectionXmlIdRef.current = activeSectionXmlId;
   }, [activeSectionXmlId]);
 
+  // Follow the cursor: the server builds the section being edited first, then the
+  // whole book. Off by default because it starts and stops builds on its own.
+  const [followCursor, setFollowCursor] = useState<boolean>(
+    () => typeof localStorage !== 'undefined' && localStorage.getItem('proofdesk.followCursor') === 'true',
+  );
+  const toggleFollowCursor = () => {
+    setFollowCursor((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem('proofdesk.followCursor', String(next));
+      } catch {
+        /* storage unavailable; the choice lasts for this visit */
+      }
+      return next;
+    });
+  };
+  const sectionFollow = useSectionFollow({
+    apiUrl: API_URL,
+    sessionId: buildSessionId,
+    enabled: followCursor && compilerRuntime === 'docker',
+    // An edit rebuild or explicit build owns the output folder while it runs.
+    idle: !compiling,
+    filePath: activeTab && isPreTeXtFile(activeTab.name) ? activeTab.path : null,
+    line: selectedReviewLine ?? 1,
+  });
+
+  // When a background build finishes, show it: the preview frame would otherwise
+  // keep the page it loaded before the build started.
+  const previousFollowPhase = useRef(sectionFollow.phase);
+  useEffect(() => {
+    if (previousFollowPhase.current !== 'idle' && sectionFollow.phase === 'idle') {
+      setPreviewFrameKey((current) => current + 1);
+    } else if (previousFollowPhase.current === 'section' && sectionFollow.phase === 'book') {
+      // The section is ready to read while the rest of the book still builds.
+      setPreviewFrameKey((current) => current + 1);
+    }
+    previousFollowPhase.current = sectionFollow.phase;
+  }, [sectionFollow.phase]);
+
   const handleCompilerRuntimeChange = async (runtime: 'docker' | 'wasm') => {
     setCompilerRuntime(runtime);
     if (runtime === 'docker') {
@@ -3771,6 +3812,15 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
         draftSaveLabel={formatDraftSavedLabel(draftSave)}
         draftSaveFailed={draftSave.status === 'error'}
         userLogin={userData?.login}
+        sectionFollow={
+          compilerRuntime === 'docker' && buildSessionId
+            ? {
+                enabled: followCursor,
+                onToggle: toggleFollowCursor,
+                label: describeFollow(followCursor, sectionFollow.phase, sectionFollow.building, sectionFollow.bookFresh),
+              }
+            : undefined
+        }
         errorCount={allDiagnostics.filter((d) => d.severity === 'error').length}
         warningCount={allDiagnostics.filter((d) => d.severity === 'warning').length}
         onOpenProblems={() => {

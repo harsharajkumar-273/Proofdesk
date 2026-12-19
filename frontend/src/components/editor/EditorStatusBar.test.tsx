@@ -36,4 +36,20 @@ describe('EditorStatusBar', () => {
     await userEvent.click(screen.getByTitle('Open Problems panel'));
     expect(onOpenProblems).toHaveBeenCalled();
   });
+
+  it('offers the follow-cursor switch only when the server build is in use', async () => {
+    const { rerender } = render(<EditorStatusBar {...base} />);
+    expect(screen.queryByRole('switch')).toBeNull();
+
+    const onToggle = vi.fn();
+    rerender(<EditorStatusBar {...base} sectionFollow={{ enabled: false, onToggle, label: 'Off' }} />);
+    const toggle = screen.getByRole('switch', { name: /follow cursor/i });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await userEvent.click(toggle);
+    expect(onToggle).toHaveBeenCalled();
+
+    rerender(<EditorStatusBar {...base} sectionFollow={{ enabled: true, onToggle, label: 'Building 1.1 A…' }} />);
+    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText('Building 1.1 A…')).toBeInTheDocument();
+  });
 });
