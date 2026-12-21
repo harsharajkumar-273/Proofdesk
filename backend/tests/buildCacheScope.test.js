@@ -46,3 +46,22 @@ describe('demo session marking', () => {
     assert.equal(buildExecutor.markAsDemoSession('eeeeeeeeeeeeeeee'), false);
   });
 });
+
+describe('demo session selection', () => {
+  it('serves only a session that exists, and prefers the one prewarming opened', async () => {
+    const { buildExecutor } = await import('../src/services/buildExecutor.ts');
+    const live = 'f1f1f1f1f1f1f1f1';
+    buildExecutor.sessions.set(live, { owner: 'o', repo: 'r', repoPath: '/tmp/x', outputPath: '/tmp/y', buildPath: '/tmp/z' });
+
+    buildExecutor.demoSessionId = null;
+    assert.equal(buildExecutor.getDemoSessionId(), null);
+
+    buildExecutor.markAsDemoSession(live);
+    assert.equal(buildExecutor.getDemoSessionId(), live);
+
+    // A session that has been cleaned up is not handed out.
+    buildExecutor.sessions.delete(live);
+    assert.equal(buildExecutor.getDemoSessionId(), null);
+    buildExecutor.demoSessionId = null;
+  });
+});

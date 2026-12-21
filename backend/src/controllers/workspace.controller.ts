@@ -60,11 +60,25 @@ export const getDemoWorkspace = (req: Request, res: Response): any => {
   }
 
   const [owner, repo] = segments;
+  const notReady = () =>
+    res.status(503).json({ error: 'Demo build not ready yet — try again in a few minutes.', building: true });
+
+  // Hand out only a session that can actually be served. The build cache keeps
+  // the id of whichever session first built the book; after a restart, or when a
+  // later prewarm opened a fresh session over the cached output, that id may
+  // name nothing, and the demo page would load an empty preview.
   const cached = buildExecutor.getBuildCacheEntry(`${owner}/${repo}`);
-  if (!cached) {
-    return res.status(503).json({ error: 'Demo build not ready yet — try again in a few minutes.', building: true });
-  }
-  res.json({ sessionId: cached.sessionId, owner, repo });
+  if (!cached) return notReady();
+
+  const sessionId =
+    buildExecutor.getDemoSessionId() ??
+    (buildExecutor.getSession(cached.sessionId) ? cached.sessionId : null);
+  if (!sessionId) return notReady();
+
+  // The operator named this repository in PREWARM_REPOS, so its build is the
+  // public demo; no request input decides what becomes public here.
+  buildExecutor.markAsDemoSession(sessionId);
+  res.json({ sessionId, owner, repo });
 };
 
 export const initWorkspace = async (req: Request, res: Response): Promise<any> => {

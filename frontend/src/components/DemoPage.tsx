@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpenText, Github, Loader2, RefreshCw, X } from 'lucide-react';
 import { PRODUCT_NAME } from '../utils/brand';
+import { DEMO_SAMPLE_XML } from '../utils/demoSample';
 
 const API_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:4000';
 
@@ -10,7 +11,23 @@ const DemoPage: React.FC = () => {
   const [status, setStatus] = useState<Status>('loading');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  // A sample chapter drawn in the browser, shown while the full book is not available.
+  const [sampleHtml, setSampleHtml] = useState<string | null>(null);
+  const sampleRequested = useRef(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const loadSample = async () => {
+    if (sampleRequested.current) return;
+    sampleRequested.current = true;
+    try {
+      const { compilePretextXmlWasm } = await import('../utils/wasmCompiler');
+      setSampleHtml(await compilePretextXmlWasm(DEMO_SAMPLE_XML));
+    } catch (error) {
+      // No sample (e.g. the in-browser runtime could not be fetched): the page
+      // falls back to its plain status message.
+      console.error('[Demo] Could not render the sample chapter:', error);
+    }
+  };
 
   const fetchDemo = async () => {
     try {
@@ -18,10 +35,12 @@ const DemoPage: React.FC = () => {
       const data = await res.json() as { sessionId?: string; building?: boolean; error?: string };
       if (res.status === 503 && data.building) {
         setStatus('building');
+        void loadSample();
         return false;
       }
       if (!res.ok || !data.sessionId) {
         setStatus('error');
+        void loadSample();
         return true;
       }
       setPreviewUrl(`${API_URL}/preview/${data.sessionId}/overview.html`);
@@ -29,6 +48,7 @@ const DemoPage: React.FC = () => {
       return true;
     } catch {
       setStatus('error');
+      void loadSample();
       return true;
     }
   };
@@ -48,6 +68,8 @@ const DemoPage: React.FC = () => {
     return () => {
       if (pollRef.current) clearInterval(pollRef.current);
     };
+    // Runs once on mount; fetchDemo only sets state and refs, so a stale closure is harmless.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -111,7 +133,36 @@ const DemoPage: React.FC = () => {
           </div>
         )}
 
-        {status === 'building' && (
+        {status !== 'ready' && status !== 'loading' && sampleHtml && (
+          <div className="absolute inset-0 flex flex-col bg-zinc-950" data-testid="demo-sample">
+            <div role="status" className="flex-shrink-0 bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-100 flex items-center gap-3">
+              <span className="flex-1">
+                {status === 'building'
+                  ? 'The full textbook is still building on the server. Here is a sample chapter drawn in your browser; the full book replaces it automatically when ready.'
+                  : 'The full demo textbook is unavailable right now. Here is a sample chapter drawn in your browser.'}
+              </span>
+              {status === 'error' && (
+                <button
+                  onClick={() => {
+                    setStatus('loading');
+                    void fetchDemo();
+                  }}
+                  className="flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 font-semibold hover:bg-white/25"
+                >
+                  <RefreshCw className="w-3 h-3" /> Try the full demo again
+                </button>
+              )}
+            </div>
+            <iframe
+              srcDoc={sampleHtml}
+              className="w-full flex-1 border-none"
+              title="Proofdesk demo sample chapter"
+              sandbox="allow-scripts allow-same-origin"
+            />
+          </div>
+        )}
+
+        {status === 'building' && !sampleHtml && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-zinc-950 px-6 text-center">
             <RefreshCw className="w-8 h-8 text-indigo-400 animate-spin" />
             <div>
@@ -131,7 +182,7 @@ const DemoPage: React.FC = () => {
           </div>
         )}
 
-        {status === 'error' && (
+        {status === 'error' && !sampleHtml && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-zinc-950 px-6 text-center">
             <p className="text-white font-semibold mb-1">Demo unavailable</p>
             <p className="text-zinc-400 text-sm max-w-sm">
