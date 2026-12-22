@@ -258,6 +258,8 @@ class BuildExecutor {
   public cacheFile: string;
   public inProgress: Map<string, Promise<WorkspacePaths>>;
   public dockerBuildsInProgress: Set<string>;
+  /** Session the public demo is served from; set only by operator prewarming. */
+  public demoSessionId: string | null = null;
   /** Sessions whose build the author asked to stop. */
   public cancelledSessions: Set<string> = new Set();
   public buildLogs: Map<string, BuildLogEntry>;
@@ -335,7 +337,20 @@ class BuildExecutor {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
     session.isDemo = true;
+    this.demoSessionId = sessionId;
     return true;
+  }
+
+  /**
+   * The live session the public demo is served from, or null when there is none.
+   *
+   * A prewarm that finds the book already cached opens a *new* session over a
+   * copy of the cached output, so the session id stored in the build cache is
+   * not necessarily one that can be served. The demo route asks for this one.
+   */
+  getDemoSessionId(): string | null {
+    if (this.demoSessionId && this.sessions.has(this.demoSessionId)) return this.demoSessionId;
+    return null;
   }
 
   deleteSession(sessionId: string): boolean {
