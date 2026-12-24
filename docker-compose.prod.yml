@@ -47,6 +47,11 @@ services:
       PROOFDESK_SMOKE_REPO: ${PROOFDESK_SMOKE_REPO:-QBobWatson/ila}
       PROOFDESK_SECURE_COOKIES: "true"
       PROOFDESK_BUILD_TIMEOUT_MS: "14400000"
+      # Limits for each build container. A full HTML build of a real PreTeXt
+      # textbook (ILA-UE) peaked near 1.1 GB and 86 threads, so the old fixed
+      # 512m / 64 PIDs was too small. Docker counts threads as PIDs.
+      PROOFDESK_BUILD_MEMORY: ${PROOFDESK_BUILD_MEMORY:-2048m}
+      PROOFDESK_BUILD_PIDS_LIMIT: ${PROOFDESK_BUILD_PIDS_LIMIT:-512}
     depends_on:
       redis:
         condition: service_healthy

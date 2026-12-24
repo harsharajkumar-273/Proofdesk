@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import { resolveDockerResourceLimits } from '../utils/dockerLimits.js';
 
 const WORKSPACE_ROOT = '/tmp/ila-builds';
 const DOCKER_IMAGE = 'mra-pretext-builder';
@@ -10,11 +11,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DOCKER_CONTEXT = path.resolve(__dirname, '../../docker');
 
-// Sandbox resource limits for containers that execute untrusted repository content.
-// README.md advertises a "512MB RAM and 64 PID limit"; without these flags the containers ran
-// with unrestricted host resources, so a runaway build could exhaust the host's memory or fork
-// bomb it. Kept as one constant so every build execution stays in step.
-const DOCKER_RESOURCE_LIMITS = '--memory 512m --pids-limit 64';
+// Sandbox resource limits for build containers (see utils/dockerLimits.ts).
+const DOCKER_RESOURCE_LIMITS = resolveDockerResourceLimits();
 
 interface RunResult {
   stdout: string;

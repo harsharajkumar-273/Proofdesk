@@ -80,8 +80,24 @@ RUN pip3 install --break-system-packages \
     pdfrw \
     python-poppler
 
+# Install the PreTeXt CLI for modern PreTeXt projects (project.ptx).
+# It lives in its own virtual environment so its dependencies never clash with
+# the legacy toolchain's packages above. The prefigure extra and "prefig init"
+# let books with <prefigure> diagrams build. A repository whose
+# requirements.txt pins another exact 2.x version gets that version installed
+# once at build time (see pretext-build.sh); this one is the default.
+ARG PRETEXT_VERSION=2.59.0
+RUN python3 -m venv /opt/pretext/${PRETEXT_VERSION} \
+    && /opt/pretext/${PRETEXT_VERSION}/bin/pip install --no-cache-dir --disable-pip-version-check \
+        "pretext[prefigure]==${PRETEXT_VERSION}" \
+    && ln -sf /opt/pretext/${PRETEXT_VERSION}/bin/pretext /usr/local/bin/pretext \
+    && ln -sf /opt/pretext/${PRETEXT_VERSION}/bin/prefig /usr/local/bin/prefig \
+    && (prefig init || echo "prefig init failed: <prefigure> diagrams will not build") \
+    && pretext --version
+
 # Create working directories.
-RUN mkdir -p /repo /output /home/vagrant/build /home/vagrant/cache /home/vagrant/output-html
+RUN mkdir -p /repo /output /home/vagrant/build /home/vagrant/cache /home/vagrant/output-html \
+    /var/cache/proofdesk/pretext /usr/local/lib/proofdesk
 
 # Allow bower to run as root.
 RUN echo '{ "allow_root": true }' > /root/.bowerrc
@@ -95,8 +111,10 @@ WORKDIR /repo
 
 COPY build.sh /build.sh
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY pretext-build.sh /usr/local/bin/proofdesk-pretext-build
+COPY pretext_project.py /usr/local/lib/proofdesk/pretext_project.py
 
-RUN chmod +x /build.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /build.sh /usr/local/bin/docker-entrypoint.sh /usr/local/bin/proofdesk-pretext-build
 
 EXPOSE 8080
 

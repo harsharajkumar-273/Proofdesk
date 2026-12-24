@@ -141,6 +141,17 @@ if [ ! -d "/repo" ] || [ -z "$(ls -A /repo 2>/dev/null)" ]; then
     exit 1
 fi
 
+# Modern PreTeXt projects (project.ptx and no SConstruct) take their own path.
+# The steps below are for the legacy SCons-based ILA fork: for a modern book
+# they only cost time, and the exit trap above copies any stray "html" folder
+# into the preview. proofdesk-pretext-build reads the target from project.ptx,
+# builds it with the PreTeXt CLI and reports PreTeXt's own errors.
+if [ -f /repo/project.ptx ] && [ ! -f /repo/SConstruct ]; then
+    trap - EXIT
+    echo "✓ Found project.ptx and no SConstruct - building with the PreTeXt CLI"
+    exec /usr/local/bin/proofdesk-pretext-build /repo /output
+fi
+
 echo ""
 echo "=== Step 1: Initializing submodules ==="
 # Only init submodules if they haven't been populated yet
@@ -1104,47 +1115,19 @@ open('/home/vagrant/cache/pretex-cache/placeholder.png', 'wb').write(png)
     fi
     
 elif [ -f "project.ptx" ]; then
-    echo "✓ Found project.ptx - running pretext..."
-    
-    for dir in output/web output/html output/web-pdf output/print output/runestone; do
-        if [ -d "$dir" ] && [ -n "$(find $dir -name '*.html' 2>/dev/null | head -1)" ]; then
-            echo "✓ Found pre-built output in $dir"
-            cp -r $dir/* /output/ 2>/dev/null
-            BUILD_SUCCESS=true
-            break
-        fi
-    done
-    
-    if [ "$BUILD_SUCCESS" != "true" ]; then
-        if [ "${BUILD_PDF:-}" = "1" ]; then
-            echo "  Trying: pretext build print"
-            pretext build print -a 2>&1 || pretext build print 2>&1 || true
-            PDF_FILE=$(find output/print -name "*.pdf" -type f 2>/dev/null | head -1)
-            if [ -n "$PDF_FILE" ]; then
-                echo "✓ pretext build print produced: $PDF_FILE"
-                mkdir -p /output
-                cp "$PDF_FILE" /output/textbook.pdf
-                BUILD_SUCCESS=true
-            fi
-        else
-            for target in web html runestone print; do
-                echo "  Trying: pretext build $target"
-                pretext build $target -a 2>&1 || pretext build $target 2>&1 || true
+    # Only reached when SConstruct is missing, which the early exec above
+    # already handles; kept so this branch can never fall back to guessing.
+    echo "✓ Found project.ptx - building with the PreTeXt CLI"
+    trap - EXIT
+    exec /usr/local/bin/proofdesk-pretext-build /repo /output
 
-                if [ -d "output/$target" ] && [ -n "$(find output/$target -name '*.html' 2>/dev/null | head -1)" ]; then
-                    echo "✓ pretext build $target produced HTML output"
-                    BUILD_SUCCESS=true
-                    cp -r output/$target/* /output/ 2>/dev/null
-                    break
-                fi
-            done
-        fi
-    fi
-    
 elif [ -f "Makefile" ]; then
     echo "✓ Found Makefile - running make..."
-    make html 2>&1 || make 2>&1 || true
-    BUILD_SUCCESS=true
+    if make html 2>&1 || make 2>&1; then
+        BUILD_SUCCESS=true
+    else
+        echo "❌ make failed; see the messages above"
+    fi
 fi
 
 echo ""
