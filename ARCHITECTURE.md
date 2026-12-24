@@ -22,7 +22,7 @@ flowchart TD
 
     subgraph Compile["Compilation"]
         Build --> Queue["BullMQ Job Queue (Redis), falls back to an in-process queue"]
-        Queue --> Docker["Docker Container (PreTeXt/LaTeX toolchain, --memory 512m --pids-limit 64)"]
+        Queue --> Docker["Docker Container (PreTeXt/LaTeX toolchain, --memory 2048m --pids-limit 512 by default)"]
         Docker -->|"docker run -v repo:/repo -v output:/output"| Output["Build Output"]
     end
 
@@ -49,7 +49,7 @@ flowchart TD
 
 ### 2.3 Build Orchestration (`backend/src/services/buildExecutor.ts`, `buildQueue.ts`, `repositoryCompiler.ts`)
 - **Queue:** BullMQ backed by Redis when `PROOFDESK_SHARED_STATE_BACKEND=redis`; otherwise falls back to an in-process queue (`InProcessBuildQueue`) so builds still work without Redis.
-- **Compilation sandbox:** heavy PreTeXt/LaTeX builds run inside a Docker container via `docker run`, with `--memory 512m --pids-limit 64` applied to every invocation (persistent build container, one-off PDF build, and the ILA live-preview compiler all share this limit). There is currently no `--cpus`, `--read-only`, or non-root `--user` flag on these containers — only the memory/PID caps are enforced today.
+- **Compilation sandbox:** heavy PreTeXt/LaTeX builds run inside a Docker container via `docker run`, with `--memory 2048m --pids-limit 512` (defaults; `PROOFDESK_BUILD_MEMORY`, `PROOFDESK_BUILD_PIDS_LIMIT`) applied to every invocation (persistent build container, one-off PDF build, and the ILA live-preview compiler all share this limit). There is currently no `--cpus`, `--read-only`, or non-root `--user` flag on these containers — only the memory/PID caps are enforced today.
 - **Log streaming:** build output streams to the client over Server-Sent Events (`GET /build/logs/:sessionId`), consumed in the frontend via `EventSource`.
 
 ### 2.4 Real-Time Collaboration (`backend/src/services/collaborationServer.ts`)
@@ -67,7 +67,7 @@ flowchart TD
 1. **Edit:** User edits a file in Monaco; Y.js syncs the change to collaborators over WebSocket. A client-side Pyodide pass gives an instant, non-authoritative preview.
 2. **Build request:** Client calls `POST /build/init` (or a follow-up incremental build endpoint).
 3. **Queue:** The backend enqueues the job — BullMQ/Redis if configured, otherwise the in-process fallback queue.
-4. **Compile:** A Docker container runs the PreTeXt/LaTeX toolchain against the repo, resource-capped at 512MB RAM / 64 PIDs.
+4. **Compile:** A Docker container runs the PreTeXt/LaTeX toolchain against the repo, resource-capped at 2 GB RAM / 512 PIDs by default.
 5. **Stream:** Build stdout/stderr streams back to the client over SSE (`GET /build/logs/:sessionId`).
 6. **Preview:** On success, output is mirrored into a preview bundle with rewritten asset paths, served at `/preview/<sessionId>/...` behind the session-cookie check described in 2.2.
 

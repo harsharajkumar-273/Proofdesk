@@ -31,14 +31,14 @@ flowchart LR
     WS[Collab WebSocket<br/>session-authenticated] <--> API[Express API]
     Ed -->|Build Preview| API
     API --> Q[[BullMQ queue<br/>in-process fallback]]
-    Q --> W[Docker build worker<br/>512 MB, 64 PIDs]
+    Q --> W[Docker build worker<br/>2 GB, 512 PIDs]
     W -->|build log| SSE[SSE stream]
     SSE --> Ed
 ```
 
 - **Collaboration.** Each document is a Y.js `Y.Text` bound to Monaco. Edits travel as binary Y.js updates over a WebSocket. The server checks the session cookie and that the room belongs to that session's workspace before joining anyone to it.
 - **Instant preview.** Pyodide runs a small Python transformer ([`wasmCompiler.ts`](frontend/src/utils/wasmCompiler.ts)) that walks the PreTeXt XML with `ElementTree` and emits HTML. No server round trip. It covers common PreTeXt elements, not the full PreTeXt toolchain.
-- **Full builds.** "Build Preview" enqueues a job in BullMQ. If Redis is down, the backend falls back to an in-process queue instead of failing. Workers run the real PreTeXt build in a Docker container capped at `--memory 512m --pids-limit 64` and stream logs back over Server-Sent Events (`GET /build/logs/:sessionId`).
+- **Full builds.** "Build Preview" enqueues a job in BullMQ. If Redis is down, the backend falls back to an in-process queue instead of failing. Workers run the real PreTeXt build in a Docker container capped at `--memory 2048m --pids-limit 512` by default (set `PROOFDESK_BUILD_MEMORY` and `PROOFDESK_BUILD_PIDS_LIMIT` to change it) and stream logs back over Server-Sent Events (`GET /build/logs/:sessionId`).
 - **Accounts and workspaces.** GitHub sign-in, cookie sessions, git-backed workspaces, team sessions, and share links. Admin routes are gated by an allow-list (`PROOFDESK_ADMIN_LOGINS`).
 
 More detail: [`ARCHITECTURE.md`](ARCHITECTURE.md), [`docs/system-design.md`](docs/system-design.md), [`docs/api-spec.md`](docs/api-spec.md).

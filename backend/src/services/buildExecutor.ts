@@ -26,6 +26,7 @@ import {
 } from '../utils/redisClient.js';
 import { pushBuildJob } from './buildQueue.js';
 import { traceAsync } from '../otel.js';
+import { resolveDockerResourceLimits } from '../utils/dockerLimits.js';
 
 const execAsync = promisify(exec);
 // execFile does not spawn a shell, so arguments are passed to the program as a vector rather than
@@ -178,11 +179,8 @@ const SHARED_DOCKER_VOLUMES = [
   '-v mra-pretex-cache:/home/vagrant/cache',
 ].join(' ');
 
-// Sandbox resource limits for containers that execute untrusted repository content.
-// README.md advertises a "512MB RAM and 64 PID limit"; without these flags the containers ran
-// with unrestricted host resources, so a runaway build could exhaust the host's memory or fork
-// bomb it. Kept as one constant so every build execution stays in step.
-const DOCKER_RESOURCE_LIMITS = '--memory 512m --pids-limit 64';
+// Sandbox resource limits for build containers (see utils/dockerLimits.ts).
+const DOCKER_RESOURCE_LIMITS = resolveDockerResourceLimits();
 
 export interface BuildSession {
   id?: string;
@@ -972,6 +970,16 @@ class BuildExecutor {
   }
 
   async _syncPatchedToolchainFiles(repoPath: string): Promise<void> {
+    // These files patch the legacy SCons build of the old ILA fork. Copying
+    // them into every repository put an SConstruct into modern PreTeXt books,
+    // which then made build.sh take the SCons path and fail. Only a repository
+    // that already has its own SConstruct is a legacy build to patch.
+    try {
+      await fs.access(path.join(repoPath, 'SConstruct'));
+    } catch {
+      return;
+    }
+
     const copied: string[] = [];
     for (const relPath of PATCHED_TOOLCHAIN_FILES) {
       const srcPath = path.join(this.localRepoToolchainRoot, relPath);
