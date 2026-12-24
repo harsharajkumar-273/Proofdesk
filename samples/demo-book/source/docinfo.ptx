@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<docinfo>
+  <macros>
+    \newcommand{\R}{\mathbb{R}}
+    \newcommand{\vect}[1]{\mathbf{#1}}
+  </macros>
+  <document-id>proofdesk-demo-book</document-id>
+</docinfo>

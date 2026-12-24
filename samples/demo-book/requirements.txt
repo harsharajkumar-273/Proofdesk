@@ -1,0 +1,2 @@
+# Proofdesk installs this exact PreTeXt version for the build.
+pretext == 2.59.0

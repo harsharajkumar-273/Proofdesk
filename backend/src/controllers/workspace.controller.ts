@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import buildExecutor from '../services/buildExecutor.js';
 import { InvalidRepoIdentifierError, assertValidRepoIdentifier } from '../utils/repoIdentifier.js';
+import { resolveDemoRepo } from '../utils/demoRepo.js';
 import {
   prepareWorkspace,
   getWorkspaceTree,
@@ -30,38 +31,25 @@ import {
   rollbackWorkspaceFileToCommit,
 } from '../services/gitWorkspaceService.js';
 
-// GitHub owner and repository names: alphanumerics, hyphen, underscore, dot.
-const REPO_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
+export const getDemoWorkspace = async (req: Request, res: Response): Promise<any> => {
+  const notReady = () =>
+    res.status(503).json({ error: 'Demo build not ready yet — try again in a few minutes.', building: true });
 
-export const getDemoWorkspace = (req: Request, res: Response): any => {
-  const firstRepo = (process.env.PREWARM_REPOS || 'QBobWatson/ila').split(',')[0].trim();
-  const segments = firstRepo.split('/');
-
-  // PREWARM_REPOS is operator-supplied and its contents are echoed back on this
-  // route, which carries no authentication — so anything that is not a plain
-  // owner/repo pair is refused rather than reflected.
-  //
-  // Previously `firstRepo.split('/')` was destructured straight into the
-  // response. An entry like `owner/repo?token=xyz` put the query string into
-  // `repo` and returned it to any anonymous caller; an entry with no slash left
-  // `repo` undefined and built the cache key `owner/undefined`; extra path
-  // segments were silently dropped by the two-element destructure.
+  // PROOFDESK_DEMO_REPO is operator-supplied and the result
+  // is echoed back on this route, which carries no authentication — so
+  // anything that is not a plain owner/repo pair is refused rather than
+  // reflected (resolveDemoRepo returns null for it).
   //
   // The rejected value is deliberately not logged. If it contains a credential,
   // writing it to the log would move the problem rather than fix it.
-  if (segments.length !== 2 || !segments.every((segment) => REPO_SEGMENT_PATTERN.test(segment))) {
+  const demoRepo = resolveDemoRepo();
+  if (!demoRepo) {
     console.error(
-      '[Demo] PREWARM_REPOS does not begin with a valid owner/repo pair; refusing to serve demo metadata'
+      '[Demo] PROOFDESK_DEMO_REPO does not name a valid owner/repo pair; refusing to serve demo metadata'
     );
-    return res.status(503).json({
-      error: 'Demo build not ready yet — try again in a few minutes.',
-      building: true,
-    });
+    return notReady();
   }
-
-  const [owner, repo] = segments;
-  const notReady = () =>
-    res.status(503).json({ error: 'Demo build not ready yet — try again in a few minutes.', building: true });
+  const { owner, repo } = demoRepo;
 
   // Hand out only a session that can actually be served. The build cache keeps
   // the id of whichever session first built the book; after a restart, or when a
@@ -75,10 +63,16 @@ export const getDemoWorkspace = (req: Request, res: Response): any => {
     (buildExecutor.getSession(cached.sessionId) ? cached.sessionId : null);
   if (!sessionId) return notReady();
 
-  // The operator named this repository in PREWARM_REPOS, so its build is the
-  // public demo; no request input decides what becomes public here.
+  // The operator chose this repository as the demo, so its build is the public
+  // demo; no request input decides what becomes public here.
   buildExecutor.markAsDemoSession(sessionId);
-  res.json({ sessionId, owner, repo });
+
+  // A modern PreTeXt build starts at index.html, the legacy ILA build at
+  // overview.html. Tell the page which one to open instead of letting it guess.
+  const session = buildExecutor.getSession(sessionId);
+  const entryFile = (session?.outputPath && (await buildExecutor.findEntry(session.outputPath))) || 'index.html';
+
+  res.json({ sessionId, owner, repo, entryFile });
 };
 
 export const initWorkspace = async (req: Request, res: Response): Promise<any> => {

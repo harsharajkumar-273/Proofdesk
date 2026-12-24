@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<chapter xml:id="ch-vectors" xmlns:xi="http://www.w3.org/2001/XInclude">
+  <title>Vectors</title>
+
+  <introduction>
+    <p>
+      Vectors describe quantities that have both a size and a direction.
+      This chapter introduces them in the plane and in space, and states the first facts about adding them.
+    </p>
+  </introduction>
+
+  <xi:include href="./sec-vectors-intro.ptx" />
+  <xi:include href="./sec-vector-addition.ptx" />
+</chapter>

@@ -27,6 +27,7 @@ import { logger, requestContainer } from './utils/logger.js';
 import { metricsMiddleware } from './middleware/metrics.js';
 import { tracingMiddleware } from './middleware/tracing.js';
 import { startBuildWorker } from './services/buildQueue.js';
+import { resolvePrewarmRepos } from './utils/demoRepo.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -177,20 +178,6 @@ const ensureRealtimeUpgradeRouting = () => {
   upgradeRoutingAttached = true;
 };
 
-interface RepoParseResult {
-  owner: string;
-  repo: string;
-}
-
-const parseGitHubRepo = (entry: string): RepoParseResult | null => {
-  const s = entry.trim().replace(/\.git$/, '');
-  const urlMatch = s.match(/github\.com\/([^/]+)\/([^/]+)/);
-  if (urlMatch) return { owner: urlMatch[1], repo: urlMatch[2] };
-  const parts = s.split('/').filter(Boolean);
-  if (parts.length >= 2) return { owner: parts[0], repo: parts[1] };
-  return null;
-};
-
 const attachProcessMonitoring = () => {
   if (processMonitoringAttached) return;
 
@@ -289,17 +276,16 @@ export const startServer = async () => {
       console.log(formatRuntimeValidation(runtimeValidation));
     }
 
-    const prewarmList = (process.env.PREWARM_REPOS || '')
-      .split(',')
-      .map(parseGitHubRepo)
-      .filter(Boolean);
+    // The demo repository is always prewarmed, even with PREWARM_REPOS empty
+    // (the production default), so /demo has a book to show. Only the demo
+    // build is published read-only; other PREWARM_REPOS entries just warm the
+    // build cache.
+    const prewarmList = resolvePrewarmRepos();
 
     if (prewarmList.length > 0) {
-      console.log(`Pre-warming ${prewarmList.length} repo(s): ${prewarmList.map((repo: any) => `${repo.owner}/${repo.repo}`).join(', ')}`);
+      console.log(`Pre-warming ${prewarmList.length} repo(s): ${prewarmList.map((repo) => `${repo.owner}/${repo.repo}${repo.demo ? ' (demo)' : ''}`).join(', ')}`);
       for (const repoInfo of prewarmList) {
-        if (repoInfo) {
-          buildExecutor.prewarm(repoInfo.owner, repoInfo.repo, null, { demo: true }).catch(() => {});
-        }
+        buildExecutor.prewarm(repoInfo.owner, repoInfo.repo, null, { demo: repoInfo.demo }).catch(() => {});
       }
     }
   });

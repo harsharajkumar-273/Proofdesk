@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<frontmatter xml:id="frontmatter">
+  <titlepage>
+    <author>
+      <personname>The Proofdesk team</personname>
+    </author>
+    <date><today /></date>
+  </titlepage>
+
+  <preface xml:id="preface">
+    <title>About this demo</title>
+    <p>
+      This short book shows how a PreTeXt project looks in Proofdesk.
+      Every page here was built from the source files in this repository with the PreTeXt command-line tool.
+      Sign in to open the editor, change a sentence, and rebuild.
+    </p>
+  </preface>
+</frontmatter>

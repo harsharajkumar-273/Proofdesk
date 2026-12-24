@@ -19,7 +19,10 @@ jobs:
       GITHUB_REDIRECT_URI: ${{ secrets.PROOFDESK_GITHUB_REDIRECT_URI }}
       PROOFDESK_SESSION_SECRET: ${{ secrets.PROOFDESK_SESSION_SECRET }}
       GITHUB_PERSONAL_TOKEN: ${{ secrets.PROOFDESK_GITHUB_PERSONAL_TOKEN }}
-      PREWARM_REPOS: ${{ secrets.PREWARM_REPOS || 'QBobWatson/ila' }}
+      # Extra repositories to build at startup. The demo book no longer comes
+      # from here: it is PROOFDESK_DEMO_REPO, or the sample book by default.
+      PREWARM_REPOS: ${{ secrets.PREWARM_REPOS }}
+      PROOFDESK_DEMO_REPO: ${{ secrets.PROOFDESK_DEMO_REPO }}
       PROOFDESK_MONITORING_WEBHOOK_URL: ${{ secrets.PROOFDESK_MONITORING_WEBHOOK_URL }}
       DOMAIN: ${{ secrets.DOMAIN }}
     steps:
@@ -78,6 +81,7 @@ jobs:
           PROOFDESK_SESSION_SECRET=${PROOFDESK_SESSION_SECRET}
           GITHUB_PERSONAL_TOKEN=${GITHUB_PERSONAL_TOKEN}
           PREWARM_REPOS=${PREWARM_REPOS}
+          PROOFDESK_DEMO_REPO=${PROOFDESK_DEMO_REPO}
           PROOFDESK_SMOKE_REPO=QBobWatson/ila
           PROOFDESK_MONITORING_ENABLED=true
           PROOFDESK_MONITORING_WEBHOOK_URL=${PROOFDESK_MONITORING_WEBHOOK_URL}
