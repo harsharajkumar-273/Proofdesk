@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<section xml:id="sec-vectors-intro">
+  <title>What is a vector?</title>
+
+  <definition xml:id="def-vector">
+    <statement>
+      <p>
+        A <term>vector</term> in <m>\R^n</m> is an ordered list of <m>n</m> real numbers,
+        written as a column
+        <me>
+          \vect{v} = \begin{pmatrix} v_1 \\ v_2 \\ \vdots \\ v_n \end{pmatrix}.
+        </me>
+        The numbers <m>v_1, \ldots, v_n</m> are the <term>entries</term> of <m>\vect{v}</m>.
+      </p>
+    </statement>
+  </definition>
+
+  <p>
+    A vector can be read in two ways:
+  </p>
+  <ul>
+    <li>
+      <p>as a point, the place you reach from the origin;</p>
+    </li>
+    <li>
+      <p>as an arrow, a movement with a length and a direction that can start anywhere.</p>
+    </li>
+  </ul>
+
+  <figure xml:id="fig-vector-arrow">
+    <caption>The vector <m>(3, 2)</m> drawn as an arrow from the origin.</caption>
+    <image source="vector-arrow.svg" width="45%">
+      <shortdescription>An arrow from the origin to the point three units right and two units up.</shortdescription>
+    </image>
+  </figure>
+
+  <example xml:id="ex-vectors-r3">
+    <statement>
+      <p>
+        The vector <m>\vect{w} = (1, -2, 4)</m> lies in <m>\R^3</m>.
+        Its second entry is <m>-2</m>.
+      </p>
+    </statement>
+  </example>
+</section>

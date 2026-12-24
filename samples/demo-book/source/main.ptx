@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<pretext xml:lang="en-US" xmlns:xi="http://www.w3.org/2001/XInclude">
+  <xi:include href="./docinfo.ptx" />
+
+  <book xml:id="demo-book">
+    <title>A First Look at Vectors</title>
+    <subtitle>A Proofdesk demo book</subtitle>
+
+    <xi:include href="./frontmatter.ptx" />
+    <xi:include href="./ch-vectors.ptx" />
+  </book>
+</pretext>

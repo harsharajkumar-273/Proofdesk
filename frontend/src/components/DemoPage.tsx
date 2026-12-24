@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BookOpenText, Github, Loader2, RefreshCw, X } from 'lucide-react';
 import { PRODUCT_NAME } from '../utils/brand';
 import { DEMO_SAMPLE_XML } from '../utils/demoSample';
+import { demoEntryFile } from '../utils/demoEntryFile';
 
 const API_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:4000';
 
@@ -31,8 +32,8 @@ const DemoPage: React.FC = () => {
 
   const fetchDemo = async () => {
     try {
-      const res = await fetch(`${API_URL}/demo`, { credentials: 'include' });
-      const data = await res.json() as { sessionId?: string; building?: boolean; error?: string };
+      const res = await fetch(`${API_URL}/api/demo`, { credentials: 'include' });
+      const data = await res.json() as { sessionId?: string; entryFile?: string; building?: boolean; error?: string };
       if (res.status === 503 && data.building) {
         setStatus('building');
         void loadSample();
@@ -43,7 +44,7 @@ const DemoPage: React.FC = () => {
         void loadSample();
         return true;
       }
-      setPreviewUrl(`${API_URL}/preview/${data.sessionId}/overview.html`);
+      setPreviewUrl(`${API_URL}/preview/${data.sessionId}/${demoEntryFile(data.entryFile)}`);
       setStatus('ready');
       return true;
     } catch {
@@ -211,7 +212,7 @@ const DemoPage: React.FC = () => {
           <iframe
             src={previewUrl}
             className="w-full h-full border-none"
-            title="Proofdesk Demo — Interactive Linear Algebra"
+            title="Proofdesk demo textbook"
           />
         )}
       </div>

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<section xml:id="sec-vector-addition">
+  <title>Adding vectors</title>
+
+  <p>
+    Vectors of the same size are added entry by entry.
+    Using the arrow picture from <xref ref="fig-vector-arrow" />,
+    the sum <m>\vect{u} + \vect{v}</m> is the arrow you get by following <m>\vect{u}</m> and then <m>\vect{v}</m>.
+  </p>
+
+  <theorem xml:id="thm-addition-commutes">
+    <statement>
+      <p>
+        For all vectors <m>\vect{u}</m> and <m>\vect{v}</m> in <m>\R^n</m>,
+        <m>\vect{u} + \vect{v} = \vect{v} + \vect{u}</m>.
+      </p>
+    </statement>
+    <proof>
+      <p>
+        The <m>i</m>th entry of <m>\vect{u} + \vect{v}</m> is <m>u_i + v_i</m>,
+        and the <m>i</m>th entry of <m>\vect{v} + \vect{u}</m> is <m>v_i + u_i</m>.
+        These are equal because addition of real numbers is commutative,
+        so the two vectors agree in every entry.
+      </p>
+    </proof>
+  </theorem>
+
+  <p>
+    To add two vectors by hand:
+  </p>
+  <ol>
+    <li>
+      <p>check that they have the same number of entries (<xref ref="def-vector" />);</p>
+    </li>
+    <li>
+      <p>add the first entries, then the second entries, and so on;</p>
+    </li>
+    <li>
+      <p>write the results as a column in the same order.</p>
+    </li>
+  </ol>
+
+  <exercises xml:id="exercises-vector-addition">
+    <exercise xml:id="exercise-add">
+      <statement>
+        <p>Compute <m>(1, 2) + (3, -5)</m>.</p>
+      </statement>
+      <hint>
+        <p>Add the first entries together and the second entries together.</p>
+      </hint>
+      <solution>
+        <p><m>(4, -3)</m>.</p>
+      </solution>
+    </exercise>
+  </exercises>
+</section>

@@ -30,8 +30,10 @@ import {
 export default function createWorkspaceRouter(): Router {
   const router = Router();
 
-  // Public demo
-  router.get('/demo', getDemoWorkspace);
+  // Public demo metadata. It lives under /api so that /demo itself stays the
+  // React demo page: nginx used to send every path starting with /demo to the
+  // backend, so visitors got this JSON instead of the page.
+  router.get('/api/demo', getDemoWorkspace);
 
   // Workspace initialization
   router.post('/workspace/init', requireAccessToken, initWorkspace);
