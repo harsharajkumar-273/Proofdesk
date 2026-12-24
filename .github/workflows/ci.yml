@@ -65,7 +65,9 @@ jobs:
   # failed-build explanation flow, the editor layout, and the demo workspace.
   # None of it needs Docker or GitHub; Pyodide is stubbed by the tests.
   e2e:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, which Playwright cannot install
+    # Chromium on. Move forward once Playwright supports it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       PROOFDESK_SESSION_SECRET: ci-session-secret
