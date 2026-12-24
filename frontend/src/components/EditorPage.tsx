@@ -824,6 +824,43 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       headers: jsonHeaders(init.headers, typeof init.body === 'string'),
     }, fallbackMessage);
 
+  // Files pulled in by <xi:include> that the author hasn't opened, fetched once
+  // per workspace session. An open tab always wins, so unsaved edits show.
+  const includeCacheRef = useRef<Map<string, string | null>>(new Map());
+
+  const readFileForDraft = async (path: string): Promise<string | null> => {
+    const openTab = tabsRef.current.find((tab) => tab.path === path);
+    if (openTab) return openTab.content;
+    const sessionId = buildSessionIdRef.current;
+    if (!sessionId) return null;
+    const key = `${sessionId}:${path}`;
+    if (includeCacheRef.current.has(key)) return includeCacheRef.current.get(key) ?? null;
+    try {
+      const data = await apiRequest<{ decoded_content?: string }>(
+        `/workspace/${sessionId}/contents/${path}`,
+        {},
+        `Failed to open ${path}`,
+      );
+      const content = typeof data.decoded_content === 'string' ? data.decoded_content : null;
+      includeCacheRef.current.set(key, content);
+      return content;
+    } catch {
+      // Not cached: the file may appear once the workspace finishes syncing.
+      return null;
+    }
+  };
+
+  /** Renders a PreTeXt file in the browser, with its xi:include files. */
+  const renderDraft = async (path: string, content: string, openTabs: Tab[]): Promise<string> => {
+    const { compilePretextXmlWasm, collectIncludeFiles } = await import('../utils/wasmCompiler');
+    const includeFiles = await collectIncludeFiles(path, content, readFileForDraft);
+    return compilePretextXmlWasm(content, collectWorkspaceAssets(openTabs), { currentPath: path, includeFiles });
+  };
+  // The tab-switch effect reads this through a ref so it doesn't re-run when the
+  // function identity changes on every render.
+  const renderDraftRef = useRef(renderDraft);
+  renderDraftRef.current = renderDraft;
+
   const { pdfBuilding, exportPdf: handleExportPdf, exportError: pdfExportError, clearError: clearPdfExportError } = usePdfExport({
     getSessionId: () => buildSessionIdRef.current,
     request: apiRequest,
@@ -1405,8 +1442,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       const cancelled = false;
       const runWasmCompile = async () => {
         try {
-          const { compilePretextXmlWasm } = await import('../utils/wasmCompiler');
-          const html = await compilePretextXmlWasm(tab.content, collectWorkspaceAssets(tabsRef.current));
+          const html = await renderDraftRef.current(tab.path, tab.content, tabsRef.current);
           if (!cancelled) setSrcDocContent(html);
         } catch (error) {
           console.error('[WASM] Auto-compile failed:', error);
@@ -2886,8 +2922,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       if (activeTab && (activeTab.path.endsWith('.xml') || activeTab.path.endsWith('.ptx'))) {
         setCompiling(true);
         try {
-          const { compilePretextXmlWasm } = await import('../utils/wasmCompiler');
-          const html = await compilePretextXmlWasm(activeTab.content, collectWorkspaceAssets(tabs));
+          const html = await renderDraft(activeTab.path, activeTab.content, tabs);
           setSrcDocContent(html);
         } catch (err) {
           // Without this the pane kept the previous page and the author had no
@@ -2911,8 +2946,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
       if (activeTab && isPretextXmlFile(activeTab.path)) {
         setCompiling(true);
         try {
-          const { compilePretextXmlWasm } = await import('../utils/wasmCompiler');
-          const html = await compilePretextXmlWasm(activeTab.content, collectWorkspaceAssets(tabs));
+          const html = await renderDraft(activeTab.path, activeTab.content, tabs);
           setSrcDocContent(html);
           setCompilationModeState('repository');
         } catch (err) {
@@ -3062,8 +3096,7 @@ const EditorPage: React.FC<EditorPageProps> = ({ onLogout }) => {
     setCompiling(true);
       try {
         if (compilerRuntime === 'wasm' && (next.filePath.endsWith('.xml') || next.filePath.endsWith('.ptx'))) {
-          const { compilePretextXmlWasm } = await import('../utils/wasmCompiler');
-          const html = await compilePretextXmlWasm(next.value, collectWorkspaceAssets(tabs));
+          const html = await renderDraft(next.filePath, next.value, tabs);
           setSrcDocContent(html);
           setLastSavedAt(new Date());
           rebuildInFlightRef.current = false;

@@ -7,6 +7,9 @@ import {
   GOTO_SOURCE_MESSAGE,
   HIGHLIGHT_LINE_MESSAGE,
   pythonCompilerScript,
+  resolveIncludePath,
+  findIncludeHrefs,
+  collectIncludeFiles,
 } from './wasmCompiler';
 import { loadPyodideRuntime } from './pyodideLoader';
 
@@ -363,5 +366,103 @@ describe('WASM preview: trust, offline and click-to-source', () => {
     vi.mocked(loadPyodideRuntime).mockResolvedValue(makePyodide('not json'));
     const { unsupported } = await compilePretextXmlWasmDetailed('<pretext/>');
     expect(unsupported).toEqual([]);
+  });
+});
+
+describe('WASM preview: lists, alt text, includes and full-build boxes', () => {
+  it('draws <li> the way it draws <item>', () => {
+    expect(pythonCompilerScript).toMatch(/'item', 'li'/);
+    expect(pythonCompilerScript).toContain("elif tag in ('item', 'li'):");
+  });
+
+  it("puts an image's shortdescription into its alt text, escaped", () => {
+    expect(pythonCompilerScript).toContain("for name in ('shortdescription', 'description'):");
+    expect(pythonCompilerScript).toContain("alt = esc(alt_text_of(node))");
+    expect(pythonCompilerScript).toContain("alt='{alt}'");
+  });
+
+  it('does not print the shortdescription as body text', () => {
+    expect(pythonCompilerScript).toMatch(/IGNORED_TAGS = \{[^}]*'shortdescription'/);
+  });
+
+  it('shows a needs-a-full-build box for latex-image and interactive', () => {
+    expect(pythonCompilerScript).toContain("'latex-image': 'LaTeX image'");
+    expect(pythonCompilerScript).toContain("'interactive': 'Interactive'");
+    expect(pythonCompilerScript).toContain('needs a full build.');
+    // The raw TikZ or JavaScript must never reach the page as text.
+    expect(pythonCompilerScript).toContain('return needs_build_box(tag, alt_text_of(node), clean_text(node.tail))');
+  });
+
+  it('follows xi:include through the include map and guards against loops', () => {
+    expect(pythonCompilerScript).toContain("if tag == 'xi:include':");
+    expect(pythonCompilerScript).toContain("json.loads(globals().get('include_files_json') or '{}')");
+    expect(pythonCompilerScript).toContain('if path in include_stack or len(include_stack) > MAX_INCLUDE_DEPTH:');
+  });
+
+  describe('resolveIncludePath', () => {
+    it('resolves relative to the including file', () => {
+      expect(resolveIncludePath('source/main.ptx', 'ch-vectors.ptx')).toBe('source/ch-vectors.ptx');
+      expect(resolveIncludePath('source/ch/one.ptx', '../two.ptx')).toBe('source/two.ptx');
+      expect(resolveIncludePath('main.ptx', './a/b.ptx')).toBe('a/b.ptx');
+    });
+
+    it('refuses paths that leave the workspace or name another host', () => {
+      expect(resolveIncludePath('source/main.ptx', '../../etc/passwd')).toBe('');
+      expect(resolveIncludePath('source/main.ptx', '/etc/passwd')).toBe('');
+      expect(resolveIncludePath('source/main.ptx', 'https://example.com/a.ptx')).toBe('');
+      expect(resolveIncludePath('source/main.ptx', '..\\a.ptx')).toBe('');
+      expect(resolveIncludePath('source/main.ptx', '')).toBe('');
+    });
+  });
+
+  it('finds include hrefs in either quote style', () => {
+    const xml = `<chapter><xi:include href="a.ptx"/><p/><xi:include parse='text' href='code/b.py' /></chapter>`;
+    expect(findIncludeHrefs(xml)).toEqual(['a.ptx', 'code/b.py']);
+  });
+
+  describe('collectIncludeFiles', () => {
+    const tree: Record<string, string> = {
+      'source/ch.ptx': '<chapter><xi:include href="sec/a.ptx"/><xi:include href="missing.ptx"/></chapter>',
+      'source/sec/a.ptx': '<section><xi:include href="../ch.ptx"/><xi:include href="b.ptx"/></section>',
+      'source/sec/b.ptx': '<p>leaf</p>',
+    };
+    const main = '<book><xi:include href="ch.ptx"/><xi:include href="../../outside.ptx"/></book>';
+
+    it('loads nested includes once each and skips what it cannot read', async () => {
+      const reads: string[] = [];
+      const files = await collectIncludeFiles('source/main.ptx', main, async (path) => {
+        reads.push(path);
+        return tree[path] ?? null;
+      });
+      expect(files).toEqual(tree);
+      expect(reads.sort()).toEqual(['source/ch.ptx', 'source/missing.ptx', 'source/sec/a.ptx', 'source/sec/b.ptx']);
+    });
+
+    it('stops at the depth limit', async () => {
+      const files = await collectIncludeFiles('source/main.ptx', main, async (path) => tree[path] ?? null, { maxDepth: 1 });
+      expect(Object.keys(files)).toEqual(['source/ch.ptx']);
+    });
+
+    it('treats a reader that throws as a missing file', async () => {
+      const files = await collectIncludeFiles('source/main.ptx', main, async () => {
+        throw new Error('offline');
+      });
+      expect(files).toEqual({});
+    });
+  });
+
+  it('hands the include map and file path to the renderer on every call', async () => {
+    const set = vi.fn();
+    vi.mocked(loadPyodideRuntime).mockResolvedValue({
+      runPython: vi.fn((script: string) => (script === 'pretext_to_html(xml_to_compile)' ? '<p>x</p>' : '[]')),
+      globals: { set, get: vi.fn() },
+    });
+    await compilePretextXmlWasmDetailed('<book/>', [], { currentPath: 'source/main.ptx', includeFiles: { 'source/a.ptx': '<p/>' } });
+    expect(set).toHaveBeenCalledWith('include_files_json', JSON.stringify({ 'source/a.ptx': '<p/>' }));
+    expect(set).toHaveBeenCalledWith('current_file_path', 'source/main.ptx');
+    set.mockClear();
+    await compilePretextXmlWasmDetailed('<book/>');
+    expect(set).toHaveBeenCalledWith('include_files_json', '{}');
+    expect(set).toHaveBeenCalledWith('current_file_path', '');
   });
 });

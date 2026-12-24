@@ -7,6 +7,8 @@ import { loadPyodideRuntime } from './pyodideLoader';
 export const pythonCompilerScript = `
 import xml.etree.ElementTree as ET
 from xml.parsers import expat
+import json
+import posixpath
 import re
 
 LAST_UNSUPPORTED = []
@@ -54,9 +56,35 @@ def parse_with_lines(xml_content):
         raise ET.ParseError('no element found')
     return holder['root']
 
+def resolve_include_path(current_path, href):
+    # Mirrors resolveIncludePath() in wasmCompiler.ts: an xi:include href is
+    # relative to the file that holds it. Anything that climbs out of the
+    # workspace, is absolute or names another host is refused.
+    href = str(href or '').strip()
+    if not href or '://' in href or href.startswith('/') or chr(92) in href:
+        return ''
+    base = posixpath.dirname(str(current_path or ''))
+    joined = posixpath.normpath(posixpath.join(base, href)) if base else posixpath.normpath(href)
+    if joined in ('', '.') or joined == '..' or joined.startswith('../') or joined.startswith('/'):
+        return ''
+    return joined
+
 def pretext_to_html(xml_content):
     # Raises ParseError if XML is invalid
     root = parse_with_lines(xml_content)
+
+    # Files an xi:include may pull in, keyed by workspace path, and the path of
+    # the file being previewed. The TypeScript side sets both as globals before
+    # each render; they are absent in older callers, so default to nothing.
+    try:
+        include_files = json.loads(globals().get('include_files_json') or '{}')
+        if not isinstance(include_files, dict):
+            include_files = {}
+    except Exception:
+        include_files = {}
+    current_file_path = str(globals().get('current_file_path') or '')
+    MAX_INCLUDE_DEPTH = 12
+    include_stack = [current_file_path]
 
     def clean_text(text):
         return text if text else ""
@@ -69,12 +97,26 @@ def pretext_to_html(xml_content):
     SUPPORTED_TAGS = set(THEOREM_LIKE) | {
         'pretext', 'article', 'book', 'chapter', 'section', 'subsection', 'subsubsection',
         'introduction', 'paragraphs', 'title', 'p', 'statement', 'solution', 'hint', 'answer',
-        'exercise', 'proof', 'ol', 'ul', 'item', 'url', 'xref', 'image', 'figure', 'caption',
+        'exercise', 'proof', 'ol', 'ul', 'item', 'li', 'url', 'xref', 'image', 'figure', 'caption',
         'em', 'term', 'alert', 'q', 'blockquote', 'c', 'program', 'console', 'table', 'tabular',
         'row', 'cell', 'sidebyside', 'note', 'aside', 'warning', 'm', 'me', 'md', 'mdn', 'mrow',
+        'xi:include',
     }
+    # Elements that only the real PreTeXt build can draw (they need LaTeX, a
+    # graphics engine or the browser runtime of the finished book). The draft
+    # shows a labelled box in their place instead of their raw source text.
+    NEEDS_FULL_BUILD = {
+        'latex-image': 'LaTeX image',
+        'interactive': 'Interactive',
+        'prefigure': 'PreFigure diagram',
+        'asymptote': 'Asymptote image',
+        'sageplot': 'Sage plot',
+        'sage': 'Sage cell',
+    }
+    SUPPORTED_TAGS |= set(NEEDS_FULL_BUILD)
     # Metadata that is not part of the page and so is neither drawn nor reported.
-    IGNORED_TAGS = {'docinfo', 'macros', 'latex-image-preamble'}
+    # shortdescription and description are read by the image branch as alt text.
+    IGNORED_TAGS = {'docinfo', 'macros', 'latex-image-preamble', 'shortdescription', 'description'}
 
     def esc(value):
         # Attribute values come from the document and are interpolated into raw
@@ -110,6 +152,53 @@ def pretext_to_html(xml_content):
         child = node.find('title')
         return ''.join(child.itertext()).strip() if child is not None else ''
 
+    def plain_text(node):
+        return ' '.join(''.join(node.itertext()).split()) if node is not None else ''
+
+    def alt_text_of(node):
+        # PreTeXt keeps an image's alt text in a <shortdescription> child (older
+        # books use <description>); a figure's caption is no substitute.
+        for name in ('shortdescription', 'description'):
+            text = plain_text(node.find(name))
+            if text:
+                return text
+        return ''
+
+    def needs_build_box(tag, detail='', tail_html=''):
+        label = NEEDS_FULL_BUILD.get(tag, tag)
+        extra = f"<span class='block mt-1 text-zinc-600 dark:text-zinc-400'>{esc(detail)}</span>" if detail else ''
+        return (f"<div role='note' data-proofdesk-needs-build='{esc(tag)}' class='my-4 p-4 rounded-xl border-2 border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900/40 text-sm text-zinc-700 dark:text-zinc-300'>"
+                f"<strong class='font-semibold'>{esc(label)}: needs a full build.</strong> "
+                f"This draft can't draw it. Use Cloud build to see it as it will appear in the book.{extra}</div>{tail_html}")
+
+    def render_include(node, tail_html):
+        # Read raw because it is a path to resolve, not a link to emit; every
+        # place it reaches the HTML goes through esc() below.
+        href = node.attrib.get('href', '')
+        path = resolve_include_path(include_stack[-1], href)
+        if path and node.get('parse') == 'text' and path in include_files:
+            return f"<pre class='bg-zinc-900 text-zinc-100 p-4 rounded-xl font-mono text-xs overflow-x-auto my-4 border border-zinc-800'>{esc(include_files[path])}</pre>{tail_html}"
+        if not path or path not in include_files:
+            return (f"<div role='note' data-proofdesk-missing-include='{esc(href)}' class='my-4 p-3 rounded-xl border border-dashed border-amber-400 bg-amber-50/60 dark:bg-amber-950/20 text-sm text-amber-900 dark:text-amber-200'>"
+                    f"This part comes from <code>{esc(href)}</code>, which the draft couldn't load. Open that file or use Cloud build to see it.</div>{tail_html}")
+        if path in include_stack or len(include_stack) > MAX_INCLUDE_DEPTH:
+            return (f"<div role='note' data-proofdesk-include-loop='{esc(href)}' class='my-4 p-3 rounded-xl border border-dashed border-red-400 text-sm text-red-800 dark:text-red-300'>"
+                    f"<code>{esc(href)}</code> includes itself, so the draft stopped here.</div>{tail_html}")
+        try:
+            child_root = parse_with_lines(include_files[path])
+        except ET.ParseError as err:
+            return (f"<div role='note' data-proofdesk-include-error='{esc(href)}' class='my-4 p-3 rounded-xl border border-dashed border-red-400 text-sm text-red-800 dark:text-red-300'>"
+                    f"<code>{esc(href)}</code> has an XML error: {esc(err)}</div>{tail_html}")
+        # Line numbers inside an included file belong to that file, so they must
+        # not drive click-to-source in the file being edited.
+        for el in child_root.iter():
+            el.attrib.pop('_line', None)
+        include_stack.append(path)
+        try:
+            return render_node(child_root, parent_tag=None) + tail_html
+        finally:
+            include_stack.pop()
+
     def render_node_inner(node, parent_tag=None):
         tag = node.tag
         
@@ -136,6 +225,12 @@ def pretext_to_html(xml_content):
             content = " \\\\\\\\ \\n".join(rows)
             tail = clean_text(node.tail)
             return f"\\\\[\\\\begin{{aligned}}{content}\\\\end{{aligned}}\\\\]" + tail
+
+        if tag in NEEDS_FULL_BUILD:
+            # Never pass the raw TikZ, JavaScript or Sage source through as text.
+            return needs_build_box(tag, alt_text_of(node), clean_text(node.tail))
+        if tag == 'xi:include':
+            return render_include(node, clean_text(node.tail))
 
         inner_html = ""
         if node.text:
@@ -198,7 +293,7 @@ def pretext_to_html(xml_content):
             return f"<ol class='list-decimal list-inside pl-4 my-3 flex flex-col gap-1.5 text-sm'>{inner_html}</ol>{tail_html}"
         elif tag == 'ul':
             return f"<ul class='list-disc list-inside pl-4 my-3 flex flex-col gap-1.5 text-sm'>{inner_html}</ul>{tail_html}"
-        elif tag == 'item':
+        elif tag in ('item', 'li'):
             return f"<li class='text-zinc-650 dark:text-zinc-300'>{inner_html}</li>{tail_html}"
         elif tag == 'url':
             href = esc(safe_url(node.get('href', '')))
@@ -209,8 +304,14 @@ def pretext_to_html(xml_content):
             text = inner_html if inner_html else f"[{ref}]"
             return f"<a href='#{ref}' class='text-indigo-650 hover:underline dark:text-indigo-400 font-semibold'>{text}</a>{tail_html}"
         elif tag == 'image':
+            alt = esc(alt_text_of(node))
+            drawn = [child for child in node if child.tag in NEEDS_FULL_BUILD]
+            if drawn:
+                # An image made from LaTeX, PreFigure and the like has no file the
+                # draft can show, so its box carries the alt text instead.
+                return needs_build_box(drawn[0].tag, alt_text_of(node), tail_html)
             source = esc(safe_url(node.get('source', '')))
-            return f"<img src='{source}' class='mx-auto my-4 max-w-full rounded-lg shadow-sm border border-zinc-150 dark:border-zinc-800' />{tail_html}"
+            return f"<img src='{source}' alt='{alt}' class='mx-auto my-4 max-w-full rounded-lg shadow-sm border border-zinc-150 dark:border-zinc-800' />{tail_html}"
         elif tag == 'figure':
             return f"<figure class='my-6 p-4 border border-zinc-150 dark:border-zinc-800 rounded-xl bg-zinc-50/50 dark:bg-zinc-900/5'>{inner_html}</figure>{tail_html}"
         elif tag == 'caption':
@@ -321,6 +422,88 @@ const escapeHtmlAttribute = (value: string): string =>
     (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' })[c] as string,
   );
 
+/** Extra input for a draft render. */
+export interface DraftRenderOptions {
+  /** Workspace path of the file being previewed, e.g. `source/main.ptx`. */
+  currentPath?: string;
+  /** Files that `<xi:include>` may pull in, keyed by workspace path. */
+  includeFiles?: Record<string, string>;
+}
+
+/**
+ * Resolves an `xi:include` href against the file that holds it, the way the
+ * Python renderer does (keep the two in step). Returns '' for anything that
+ * leaves the workspace, is absolute or names another host.
+ */
+export const resolveIncludePath = (currentPath: string, href: string): string => {
+  const raw = String(href ?? '').trim();
+  if (!raw || raw.includes('://') || raw.startsWith('/') || raw.includes('\\')) return '';
+  const baseParts = String(currentPath ?? '').split('/').slice(0, -1).filter(Boolean);
+  const parts: string[] = [...baseParts];
+  for (const segment of raw.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      if (parts.length === 0) return '';
+      parts.pop();
+      continue;
+    }
+    parts.push(segment);
+  }
+  return parts.join('/');
+};
+
+const INCLUDE_HREF = /<xi:include\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+
+/** The href of every `<xi:include>` in a PreTeXt source, in order. */
+export const findIncludeHrefs = (xml: string): string[] => {
+  const hrefs: string[] = [];
+  for (const match of String(xml ?? '').matchAll(INCLUDE_HREF)) {
+    hrefs.push(match[1] ?? match[2] ?? '');
+  }
+  return hrefs;
+};
+
+/**
+ * Loads the files a PreTeXt source pulls in with `<xi:include>`, and the files
+ * those pull in, so the draft can show a whole chapter or book.
+ *
+ * `readFile` returns a file's text, or null when it can't be read; a missing
+ * file is shown in the preview as a box rather than failing the render. Limits
+ * keep a huge book (or an include loop) from stalling the editor.
+ */
+export const collectIncludeFiles = async (
+  currentPath: string,
+  xml: string,
+  readFile: (path: string) => Promise<string | null>,
+  { maxFiles = 200, maxDepth = 12 }: { maxFiles?: number; maxDepth?: number } = {},
+): Promise<Record<string, string>> => {
+  const files: Record<string, string> = {};
+  const seen = new Set<string>([currentPath]);
+  let queue: Array<{ from: string; xml: string; depth: number }> = [{ from: currentPath, xml, depth: 0 }];
+  while (queue.length > 0) {
+    const next: typeof queue = [];
+    for (const item of queue) {
+      if (item.depth >= maxDepth) continue;
+      for (const href of findIncludeHrefs(item.xml)) {
+        const path = resolveIncludePath(item.from, href);
+        if (!path || seen.has(path) || seen.size > maxFiles) continue;
+        seen.add(path);
+        let content: string | null = null;
+        try {
+          content = await readFile(path);
+        } catch {
+          content = null;
+        }
+        if (typeof content !== 'string') continue;
+        files[path] = content;
+        next.push({ from: path, xml: content, depth: item.depth + 1 });
+      }
+    }
+    queue = next;
+  }
+  return files;
+};
+
 /** An element the draft renderer cannot draw, found in the source. */
 export interface UnsupportedElement {
   tag: string;
@@ -429,14 +612,19 @@ const readUnsupported = (pyodide: { runPython: (code: string) => unknown }): Uns
 export const compilePretextXmlWasmDetailed = async (
   xmlContent: string,
   assets: WorkspaceAsset[] = [],
+  options: DraftRenderOptions = {},
 ): Promise<WasmCompileResult> => {
   const pyodide = await loadPyodideRuntime();
 
   // Load parser helper function inside pyodide environment
   pyodide.runPython(pythonCompilerScript);
 
-  // Safely pass content via globals
+  // Safely pass content via globals. The include map goes over as JSON so the
+  // Python side gets a plain dict, and both are set on every render so a file
+  // previewed earlier can't leak its includes into this one.
   pyodide.globals.set('xml_to_compile', xmlContent);
+  pyodide.globals.set('include_files_json', JSON.stringify(options.includeFiles ?? {}));
+  pyodide.globals.set('current_file_path', options.currentPath ?? '');
 
   let compiledBody = '';
   try {
@@ -509,4 +697,5 @@ ${assetScripts}
 export const compilePretextXmlWasm = async (
   xmlContent: string,
   assets: WorkspaceAsset[] = [],
-): Promise<string> => (await compilePretextXmlWasmDetailed(xmlContent, assets)).html;
+  options: DraftRenderOptions = {},
+): Promise<string> => (await compilePretextXmlWasmDetailed(xmlContent, assets, options)).html;
