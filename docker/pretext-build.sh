@@ -36,6 +36,10 @@ CACHE_DIR="${PROOFDESK_PRETEXT_CACHE:-/var/cache/proofdesk/pretext}"
 PRETEXT="${PRETEXT_BIN:-pretext}"
 SAFE_NAME='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
 
+# Resolves a path that may not exist yet. "realpath -m" is GNU only, and the
+# tests also run this script on macOS.
+resolve_path() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+
 strip_colors() { sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g'; }
 
 # Lines a reader needs from a PreTeXt log: its own errors and fatal messages.
@@ -129,13 +133,13 @@ fi
 # A full build starts from an empty target folder, so pages left from an older
 # build are never shown as new. Only folders inside the repository are cleared.
 REPO_REAL="$(pwd -P)"
-OUT_REAL="$(realpath -m "$TARGET_OUT")"
+OUT_REAL="$(resolve_path "$TARGET_OUT")"
 if [ "$PARTIAL" = false ] && [ "$FORMAT" = html ] && [[ "$OUT_REAL" == "$REPO_REAL"/* ]]; then
     rm -rf "$OUT_REAL"
 fi
 
-LOG="$(mktemp /tmp/pretext-build.XXXXXX.log)"
-MARKER="$(mktemp /tmp/pretext-build.XXXXXX.start)"
+LOG="$(mktemp /tmp/pretext-build-log.XXXXXX)"
+MARKER="$(mktemp /tmp/pretext-build-start.XXXXXX)"
 echo "  Running: pretext ${ARGS[*]}"
 "$PRETEXT" "${ARGS[@]}" 2>&1 | tee "$LOG"
 STATUS=${PIPESTATUS[0]}
@@ -178,7 +182,7 @@ if [ "$FRESH" -eq 0 ]; then
 fi
 
 mkdir -p "$OUTPUT_DIR"
-OUTPUT_REAL="$(realpath -m "$OUTPUT_DIR")"
+OUTPUT_REAL="$(resolve_path "$OUTPUT_DIR")"
 if [ "$PARTIAL" = false ] && [ "$OUTPUT_REAL" != "/" ]; then
     find "$OUTPUT_REAL" -mindepth 1 -delete 2>/dev/null || true
 fi
